@@ -1,0 +1,638 @@
+openapi: 3.0.3
+info:
+  title: Property Transaction Management API
+  description: |
+    Backend for property transaction management.
+
+    **Core flows**
+    1. Register a user, manage properties
+    2. Import bank Excel files (weekly/monthly) — records are auto-tagged with a category
+    3. Review tagged records, re-categorize manually; the app learns from corrections
+    4. Query records by category + date range with summed totals
+  version: 1.0.0
+  contact:
+    name: Property Team
+servers:
+  - url: http://localhost:8080
+    description: Local development
+tags:
+  - name: Users
+  - name: Properties
+  - name: Bank Import
+  - name: Categories & Rules
+  - name: Transaction Query
+  - name: Property Transactions
+
+paths:
+  /api/v1/users:
+    post:
+      tags: [Users]
+      summary: Create a user
+      operationId: createUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UserRequest' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/v1/users/{id}:
+    get:
+      tags: [Users]
+      summary: Get user by id
+      operationId: getUser
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/properties:
+    post:
+      tags: [Properties]
+      summary: Create a property
+      operationId: createProperty
+      parameters:
+        - { name: X-User-Id, in: header, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PropertyRequest' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PropertyResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/v1/properties/{id}:
+    get:
+      tags: [Properties]
+      summary: Get property by id
+      operationId: getProperty
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PropertyResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/imports:
+    post:
+      tags: [Bank Import]
+      summary: Import a bank Excel file
+      operationId: importBankFile
+      description: |
+        Upload a bank-exported .xlsx. Expected columns (header row, case-insensitive):
+        `Date`, `Value Date`, `Description`, `Reference`, `Amount`, `Currency`, `Balance`.
+        Positive amount = credit, negative = debit.
+        Every record is auto-tagged with a category using the active rules.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                request:
+                  type: string
+                  description: JSON-serialized BankTransactionImportRequest
+                  example: |
+                    {
+                      "fileName": "january-statement.xlsx",
+                      "bankName": "Chase",
+                      "statementStartDate": "2026-01-01",
+                      "statementEndDate": "2026-01-31",
+                      "notes": "January 2026 import"
+                    }
+      responses:
+        '201':
+          description: Batch created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ImportBatchResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/v1/imports/{batchId}:
+    get:
+      tags: [Bank Import]
+      summary: Get import batch summary
+      operationId: getBatch
+      parameters:
+        - { name: batchId, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ImportBatchResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/imports/{batchId}/records:
+    get:
+      tags: [Bank Import]
+      summary: List all records in a batch
+      operationId: getBatchRecords
+      parameters:
+        - { name: batchId, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/BankTransactionRecordDto' }
+  /api/v1/imports/records/{recordId}/category:
+    patch:
+      tags: [Bank Import]
+      summary: Re-categorize a single record
+      operationId: recategorizeRecord
+      description: Manual review. The correction is audited and the auto-categorizer learns from it.
+      parameters:
+        - { name: recordId, in: path, required: true, schema: { type: integer, format: int64 } }
+        - { name: category, in: query, required: true, schema: { type: string } }
+        - { name: reason, in: query, required: false, schema: { type: string } }
+        - { name: X-User-Id, in: header, required: false, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BankTransactionRecordDto' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/imports/records/category:
+    patch:
+      tags: [Bank Import]
+      summary: Bulk re-categorize
+      operationId: recategorizeBulk
+      parameters:
+        - { name: X-User-Id, in: header, required: false, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recordIds, category]
+              properties:
+                recordIds:
+                  type: array
+                  items: { type: integer, format: int64 }
+                category: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            text/plain:
+              schema: { type: string }
+  /api/v1/categories:
+    get:
+      tags: [Categories & Rules]
+      summary: List categories (optionally by type INCOME/EXPENSE/TRANSFER)
+      operationId: listCategories
+      parameters:
+        - { name: type, in: query, required: false, schema: { type: string } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/CategoryDto' }
+    post:
+      tags: [Categories & Rules]
+      summary: Create a user-defined category
+      operationId: createCategory
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CategoryDto' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CategoryDto' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/v1/categories/{id}:
+    put:
+      tags: [Categories & Rules]
+      summary: Update a category
+      operationId: updateCategory
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CategoryDto' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CategoryDto' }
+    delete:
+      tags: [Categories & Rules]
+      summary: Delete a user-defined category
+      operationId: deleteCategory
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '204': { description: Deleted }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/v1/categories/rules:
+    get:
+      tags: [Categories & Rules]
+      summary: List auto-categorization rules (ordered by priority)
+      operationId: listRules
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/CategoryRuleDto' }
+    post:
+      tags: [Categories & Rules]
+      summary: Create a rule
+      operationId: createRule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CategoryRuleDto' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CategoryRuleDto' }
+  /api/v1/categories/rules/{ruleId}:
+    put:
+      tags: [Categories & Rules]
+      summary: Update a rule
+      operationId: updateRule
+      parameters:
+        - { name: ruleId, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CategoryRuleDto' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CategoryRuleDto' }
+    delete:
+      tags: [Categories & Rules]
+      summary: Delete a rule
+      operationId: deleteRule
+      parameters:
+        - { name: ruleId, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '204': { description: Deleted }
+  /api/v1/categories/rules/{ruleId}/toggle:
+    patch:
+      tags: [Categories & Rules]
+      summary: Enable/disable a rule
+      operationId: toggleRule
+      parameters:
+        - { name: ruleId, in: path, required: true, schema: { type: integer, format: int64 } }
+        - { name: enabled, in: query, required: true, schema: { type: boolean } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CategoryRuleDto' }
+
+  /api/v1/transactions/query:
+    get:
+      tags: [Transaction Query]
+      summary: Query bank records with filters + totals
+      operationId: queryTransactions
+      parameters:
+        - { name: category, in: query, required: false, schema: { type: string } }
+        - { name: startDate, in: query, required: false, schema: { type: string, format: date } }
+        - { name: endDate, in: query, required: false, schema: { type: string, format: date } }
+        - { name: amountDirection, in: query, required: false, schema: { type: string, enum: [CREDIT, DEBIT, ALL] } }
+        - { name: minAmount, in: query, required: false, schema: { type: number } }
+        - { name: maxAmount, in: query, required: false, schema: { type: number } }
+        - { name: keyword, in: query, required: false, schema: { type: string } }
+        - { name: currency, in: query, required: false, schema: { type: string } }
+        - { name: importBatchId, in: query, required: false, schema: { type: integer, format: int64 } }
+        - { name: page, in: query, required: false, schema: { type: integer, default: 0 } }
+        - { name: size, in: query, required: false, schema: { type: integer, default: 50 } }
+        - { name: sortBy, in: query, required: false, schema: { type: string, default: transactionDate } }
+        - { name: sortDir, in: query, required: false, schema: { type: string, enum: [asc, desc], default: desc } }
+      responses:
+        '200':
+          description: Matching records plus aggregation totals
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransactionSummaryResponse' }
+  /api/v1/transactions/query/summary:
+    get:
+      tags: [Transaction Query]
+      summary: Same filters as /query but totals only (no record list)
+      operationId: querySummary
+      parameters:
+        - { name: category, in: query, required: false, schema: { type: string } }
+        - { name: startDate, in: query, required: false, schema: { type: string, format: date } }
+        - { name: endDate, in: query, required: false, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: Totals only
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransactionSummaryResponse' }
+
+  /api/v1/transactions:
+    post:
+      tags: [Property Transactions]
+      summary: Create a property transaction (offer)
+      operationId: createTransaction
+      parameters:
+        - { name: X-User-Id, in: header, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TransactionRequest' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransactionResponse' }
+  /api/v1/transactions/{id}:
+    get:
+      tags: [Property Transactions]
+      summary: Get transaction by id
+      operationId: getTransaction
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransactionResponse' }
+  /api/v1/transactions/{id}/status:
+    patch:
+      tags: [Property Transactions]
+      summary: Update transaction status
+      operationId: updateTransactionStatus
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+        - { name: status, in: query, required: true, schema: { $ref: '#/components/schemas/TransactionStatus' } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TransactionResponse' }
+
+components:
+  responses:
+    BadRequest:
+      description: Validation or business-rule failure
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    NotFound:
+      description: Entity not found
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  schemas:
+    UserRequest:
+      type: object
+      required: [email, fullName, password]
+      properties:
+        email: { type: string, format: email }
+        fullName: { type: string, minLength: 2, maxLength: 100 }
+        password: { type: string, format: password }
+    UserResponse:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        email: { type: string }
+        fullName: { type: string }
+        role: { type: string, enum: [BUYER, SELLER, AGENT, ADMIN] }
+        active: { type: boolean }
+    PropertyRequest:
+      type: object
+      required: [title, address, city, state, zipCode, type, price]
+      properties:
+        title: { type: string }
+        description: { type: string }
+        address: { type: string }
+        city: { type: string }
+        state: { type: string }
+        zipCode: { type: string }
+        type: { $ref: '#/components/schemas/PropertyType' }
+        price: { type: number }
+        bedrooms: { type: integer }
+        bathrooms: { type: integer }
+        squareFootage: { type: integer }
+        purchaseDate: { type: string, format: date }
+        primaryResidence: { type: boolean }
+        notes: { type: string }
+    PropertyResponse:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        title: { type: string }
+        description: { type: string }
+        address: { type: string }
+        city: { type: string }
+        state: { type: string }
+        zipCode: { type: string }
+        type: { $ref: '#/components/schemas/PropertyType' }
+        price: { type: number }
+        bedrooms: { type: integer }
+        bathrooms: { type: integer }
+        squareFootage: { type: integer }
+        status: { type: string, enum: [AVAILABLE, UNDER_CONTRACT, SOLD, DELISTED] }
+        ownerId: { type: integer, format: int64 }
+        purchaseDate: { type: string, format: date }
+        primaryResidence: { type: boolean }
+        notes: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    PropertyType:
+      type: string
+      enum: [HOUSE, APARTMENT, CONDO, LAND, COMMERCIAL]
+
+    BankTransactionImportRequest:
+      type: object
+      required: [fileName, bankName, statementStartDate, statementEndDate]
+      properties:
+        fileName: { type: string }
+        bankName: { type: string }
+        statementStartDate: { type: string, format: date }
+        statementEndDate: { type: string, format: date }
+        notes: { type: string }
+    ImportBatchResponse:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        fileName: { type: string }
+        bankName: { type: string }
+        importedAt: { type: string, format: date-time }
+        totalRecords: { type: integer }
+        autoTaggedRecords: { type: integer }
+        manualTaggedRecords: { type: integer }
+        uncategorizedRecords: { type: integer }
+        status: { type: string }
+        notes: { type: string }
+    BankTransactionRecordDto:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        importBatchId: { type: integer, format: int64 }
+        transactionDate: { type: string, format: date }
+        valueDate: { type: string, format: date }
+        description: { type: string }
+        reference: { type: string }
+        amount: { type: number }
+        currency: { type: string }
+        runningBalance: { type: number }
+        category: { type: string }
+        manualCategory: { type: boolean }
+        autoTagged: { type: boolean }
+        matchedRule: { type: string }
+        confidence: { type: number, format: double }
+        notes: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CategoryDto:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        description: { type: string }
+        type: { type: string, enum: [INCOME, EXPENSE, TRANSFER] }
+        systemDefined: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CategoryRuleDto:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        pattern: { type: string }
+        regex: { type: boolean }
+        caseInsensitive: { type: boolean }
+        category: { type: string }
+        priority: { type: integer }
+        enabled: { type: boolean }
+        hitCount: { type: integer }
+        overrideCount: { type: integer }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    TransactionRequest:
+      type: object
+      required: [propertyId, offerPrice]
+      properties:
+        propertyId: { type: integer, format: int64 }
+        offerPrice: { type: number }
+        notes: { type: string }
+    TransactionResponse:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        propertyId: { type: integer, format: int64 }
+        buyerId: { type: integer, format: int64 }
+        sellerId: { type: integer, format: int64 }
+        offerPrice: { type: number }
+        status: { $ref: '#/components/schemas/TransactionStatus' }
+        notes: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time }
+    TransactionStatus:
+      type: string
+      enum: [PENDING, OFFER_ACCEPTED, UNDER_INSPECTION, FINANCING, CLOSING, COMPLETED, CANCELLED]
+
+    TransactionFilterRequest:
+      type: object
+      properties:
+        category: { type: string }
+        startDate: { type: string, format: date }
+        endDate: { type: string, format: date }
+        amountDirection: { type: string, enum: [CREDIT, DEBIT, ALL] }
+        minAmount: { type: number }
+        maxAmount: { type: number }
+        keyword: { type: string }
+        currency: { type: string }
+        importBatchId: { type: integer, format: int64 }
+        page: { type: integer, default: 0 }
+        size: { type: integer, default: 50 }
+        sortBy: { type: string, default: transactionDate }
+        sortDir: { type: string, enum: [asc, desc], default: desc }
+    TransactionSummaryResponse:
+      type: object
+      properties:
+        records:
+          type: array
+          items: { $ref: '#/components/schemas/BankTransactionRecordDto' }
+        totalCount: { type: integer, format: int64 }
+        totalPages: { type: integer }
+        currentPage: { type: integer }
+        netAmount: { type: number }
+        totalCredit: { type: number }
+        totalDebit: { type: number }
+        byCategory:
+          type: array
+          items: { $ref: '#/components/schemas/CategoryBreakdown' }
+        byMonth:
+          type: array
+          items: { $ref: '#/components/schemas/MonthlyBreakdown' }
+    CategoryBreakdown:
+      type: object
+      properties:
+        category: { type: string }
+        count: { type: integer, format: int64 }
+        totalAmount: { type: number }
+        totalCredit: { type: number }
+        totalDebit: { type: number }
+    MonthlyBreakdown:
+      type: object
+      properties:
+        month: { type: string, example: "2026-01" }
+        count: { type: integer, format: int64 }
+        netAmount: { type: number }
+        totalCredit: { type: number }
+        totalDebit: { type: number }
+
+    ErrorResponse:
+      type: object
+      properties:
+        status: { type: integer }
+        message: { type: string }
+        timestamp: { type: string, format: date-time }
