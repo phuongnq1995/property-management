@@ -2,8 +2,8 @@ package com.property.transaction.service;
 
 import com.property.transaction.domain.BankTransaction;
 import com.property.transaction.domain.ImportBatch;
-import com.property.transaction.dto.BankTransactionRecordDto;
 import com.property.transaction.dto.BankTransactionImportRequest;
+import com.property.transaction.dto.ImportBatchResponse;
 import com.property.transaction.repository.BankTransactionRepository;
 import com.property.transaction.repository.ImportBatchRepository;
 import lombok.RequiredArgsConstructor;
@@ -17,27 +17,31 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Pattern;
 
 /**
  * Reads a Vietnamese bank-exported Excel statement (Techcombank style),
  * parses each row into a BankTransaction, auto-tags the category via
  * CategoryRuleService, and persists the batch.
  *
- * Expected format (columns from the data table, 1-indexed):
- *   Col 2  : Transaction Date   (DD/MM/YYYY)
- *   Col 7  : Remitter           (counterparty name)
- *   Col 12 : Remitter Bank
- *   Col 18 : Details            (transaction description)
- *   Col 22 : Transaction Number
- *   Col 32 : Debit              (positive number = money out; comma‑separated)
- *   Col 38 : Credit             (positive number = money in; comma‑separated)
- *   Col 43 : Running Balance
+ * File layout (verified against SaoKeTK_28082026_26102026.xlsx):
+ * - Rows 1..N-1 : header block (bank name, account, date range, currency)
+ * - Row H       : column headers:
+ *     col 2  Ngày giao dịch / Transaction Date   (DD/MM/YYYY string)
+ *     col 7  Đối tác / Remitter
+ *     col 12 NH Đối tác / Remitter Bank
+ *     col 18 Diễn giải / Details
+ *     col 22 Số bút toán / Transaction No
+ *     col 32 Nợ TKTT / Debit    (money out, comma thousand separators)
+ *     col 38 Có TKTT / Credit   (money in)
+ *     col 43 Số dư / Balance    (running balance)
+ * - Row H+1    : opening balance (text in col 2, no date) → skipped
+ * - Rows H+2.. : transactions, interleaved with blank rows
  *
- * Header rows above the data table are automatically skipped.
+ * All amounts are plain numbers with "," thousand separators (no decimals).
  */
 @Service
 @RequiredArgsConstructor
@@ -49,9 +53,17 @@ public class BankImportService {
     private final BankTransactionRepository bankTransactionRepository;
     private final CategoryRuleService categoryRuleService;
 
-    /** Regex for Vietnamese comma‑thousand separators: "1.234.567" or "12.345,67" or "1,234" */
-    private static final Pattern VIETNAMESE_NUMBER =
-            Pattern.compile("^([0-9](\\.|,)*)*[0-9](\\.|,)?[0-9]*$");
+    private static final DateTimeFormatter VN_DATE = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+
+    // 0-based column indices of the Techcombank statement table
+    private static final int COL_DATE = 1;      // B
+    private static final int COL_REMITTER = 6;  // G
+    private static final int COL_BANK = 11;     // L
+    private static final int COL_DETAILS = 17;  // R
+    private static final int COL_TXN_NO = 21;   // V
+    private static final int COL_DEBIT = 31;    // AF
+    private static final int COL_CREDIT = 37;   // AL
+    private static final int COL_BALANCE = 42;  // AQ
 
     @Transactional
     public ImportBatchResponse importExcel(MultipartFile file,
@@ -71,37 +83,23 @@ public class BankImportService {
 
         int autoTagged = 0;
         int uncategorized = 0;
-        int skippedHeader = 0;
 
         try (var workbook = new XSSFWorkbook(file.getInputStream())) {
             Sheet sheet = workbook.getSheetAt(0);
             List<BankTransaction> records = new ArrayList<>();
 
-            // Locate the header row that contains column names in col 17 (1‑indexed).
-            // In the Techcombank template it appears around row 35.
             int headerRowIdx = findTransactionHeaderRow(sheet);
             if (headerRowIdx < 0) {
-                throw new RuntimeException("Could not locate transaction data table");
+                throw new RuntimeException(
+                        "Could not locate the transaction table header row (expected 'Transaction Date' in column B)");
             }
 
-            for (Row row : sheet) {
-                int rn = row.getRowNum();
-                // Skip rows before the header
-                if (rn < headerRowIdx) {
-                    skippedHeader++;
-                    continue;
-                }
-                // Skip the header row itself
-                if (rn == headerRowIdx) {
-                    skippedHeader++;
-                    continue;
-                }
+            for (int r = headerRowIdx + 1; r <= sheet.getLastRowNum(); r++) {
+                Row row = sheet.getRow(r);
+                if (row == null) continue;
 
                 BankTransaction tx = parseRow(row, batch);
-                if (tx == null) {
-                    uncategorized++;
-                    continue;
-                }
+                if (tx == null) continue;   // blank row, opening balance, or malformed
 
                 CategoryRuleService.MatchResult match =
                         categoryRuleService.categorize(tx.getDescription());
@@ -113,7 +111,6 @@ public class BankImportService {
                 } else {
                     uncategorized++;
                 }
-
                 records.add(tx);
             }
 
@@ -136,24 +133,17 @@ public class BankImportService {
     }
 
     /**
-     * Scan the first ~40 rows for the row whose column‑17 (1‑indexed) cell
-     * contains a string like "Transaction Date" / "SỔ PHỤ KIẾM PHIẾU BÁO NỢ/CÓ".
-     * Returns its 0‑based row index, or -1 if not found.
+     * Find the 0-based row index whose column B contains "Transaction Date"
+     * (or the Vietnamese equivalent). Scans the first 40 rows.
      */
     private int findTransactionHeaderRow(Sheet sheet) {
         for (int r = 0; r < Math.min(40, sheet.getLastRowNum() + 1); r++) {
             Row row = sheet.getRow(r);
             if (row == null) continue;
-            Cell c = row.getCell(16); // column 17 (1‑indexed) → 0‑based index 16
-            if (c == null) continue;
-            String v = c.getStringCellValue().trim();
-            if (v.isEmpty()) continue;
-            // Look for any of the known header markers (case‑insensitive)
+            String v = textOf(row.getCell(COL_DATE));
+            if (v == null) continue;
             String upper = v.toUpperCase();
-            if (upper.contains("TRANSACTION DATE")
-                    || upper.contains("SỔ PHỤ KIẾM")
-                    || upper.contains("BÁO NỢ")
-                    || upper.contains("DEBIT CREDIT")) {
+            if (upper.contains("TRANSACTION DATE") || upper.contains("NGÀY GIAO DỊCH")) {
                 return r;
             }
         }
@@ -161,151 +151,114 @@ public class BankImportService {
     }
 
     /**
-     * Parse one data row starting below the header.
-     * Column indices are 0‑based for POI but we document them as 1‑indexed per
-     * the Vietnamese statement spec above.
+     * Parse one data row. Returns null for blank rows, the opening-balance
+     * row (text in the date column), and malformed rows.
      */
     private BankTransaction parseRow(Row row, ImportBatch batch) {
         try {
+            // Date — must parse, else not a transaction row
+            LocalDate txDate = toLocalDate(row.getCell(COL_DATE));
+            if (txDate == null) return null;
+
+            // Description: prefer Details column; fall back to Remitter
+            String details = textOf(row.getCell(COL_DETAILS));
+            String remitter = textOf(row.getCell(COL_REMITTER));
+            String description = (details != null && !details.isBlank())
+                    ? details
+                    : (remitter != null ? remitter : "");
+            if (description.isBlank()) return null;
+
+            // Debit / Credit
+            BigDecimal debit = toBigDecimalVN(row.getCell(COL_DEBIT));
+            BigDecimal credit = toBigDecimalVN(row.getCell(COL_CREDIT));
+            if (debit == null && credit == null) return null;
+
+            BigDecimal amount = BigDecimal.ZERO;
+            if (debit != null) amount = amount.subtract(debit);   // money out → negative
+            if (credit != null) amount = amount.add(credit);       // money in  → positive
+
             BankTransaction tx = new BankTransaction();
             tx.setImportBatch(batch);
-
-            // ---- Transaction Date (col 2 → 0‑based index 1) ----
-            Cell dateCell = row.getCell(1);
-            if (dateCell == null) return null;
-            LocalDate txDate = toLocalDate(dateCell);
-            if (txDate == null) return null;
-            tx.setTransactionDate(txDate);
-
-            // ---- Remitter / Counterparty (col 7 → 0‑based index 6) ----
-            Cell remitterCell = row.getCell(6);
-            if (remitterCell == null) return null;
-            String remitter = remitterCell.getStringCellValue().trim();
-            if (remitter.isBlank()) return null;
-
-            // ---- Remitter Bank (col 12 → 0‑based index 11) ----
-            Cell bankCell = row.getCell(11);
-            if (bankCell != null) {
-                // optional – not stored as a separate field but can enrich description
-            }
-
-            // ---- Details / Description (col 18 → 0‑based index 17) ----
-            Cell descCell = row.getCell(17);
-            String description = (descCell != null
-                    ? descCell.getStringCellValue().trim()
-                    : remitter);
-            if (description.isBlank()) return null;
-            tx.setDescription(description);
-
-            // ---- Transaction Number / Reference (col 22 → 0‑based index 21) ----
-            Cell refCell = row.getCell(21);
-            if (refCell != null) {
-                tx.setReference(refCell.getStringCellValue().trim());
-            }
-
-            // ---- Debit amount (col 32 → 0‑based index 31) ----
-            Cell debitCell = row.getCell(31);
-            BigDecimal debit = toBigDecimalVN(debitCell);
-            // Debit = money out of the account → stored as negative amount
-            BigDecimal amount;
-            if (debit != null && debit.compareTo(BigDecimal.ZERO) > 0) {
-                amount = debit.negate();
-            } else {
-                // No debit, fall back to credit below
-                amount = BigDecimal.ZERO;
-            }
-
-            // ---- Credit amount (col 38 → 0‑based index 37) ----
-            Cell creditCell = row.getCell(37);
-            BigDecimal credit = toBigDecimalVN(creditCell);
-            if (credit != null && credit.compareTo(BigDecimal.ZERO) > 0) {
-                if (amount.signum() == 0) {
-                    amount = credit;        // only credit present
-                } else {
-                    // Both present – unlikely; credit adds to the balance
-                    amount = amount.add(credit);
-                }
-            }
-
-            // ---- Running Balance (col 43 → 0‑based index 42) ----
-            Cell balCell = row.getCell(42);
-            if (balCell != null) {
-                tx.setRunningBalance(toBigDecimalVN(balCell));
-            }
-
-            // ---- Currency: always VND for this bank ----
-            tx.setCurrency("VND");
-
-            // ---- Populate remaining fields ----
             tx.setTransactionDate(txDate);
             tx.setDescription(description);
+            tx.setReference(textOf(row.getCell(COL_TXN_NO)));
             tx.setAmount(amount);
-            tx.setNotes("Vietnamese bank statement import");
-
+            tx.setCurrency("VND");
+            tx.setRunningBalance(toBigDecimalVN(row.getCell(COL_BALANCE)));
             return tx;
         } catch (Exception e) {
-            log.warn("Skipping malformed row {}: {}", row.getRowNum(), e.getMessage(), e);
+            log.warn("Skipping malformed row {}: {}", row.getRowNum(), e.getMessage());
             return null;
         }
     }
 
-    /** Parse a cell that holds a Vietnamese number like "1.234.567" or "1,234.56".
-     * Returns null if the cell is empty or the value can't be parsed. */
+    /** Cell → trimmed string, or null. Numeric cells are stringified too. */
+    private String textOf(Cell cell) {
+        if (cell == null) return null;
+        if (cell.getCellType() == CellType.STRING) {
+            String s = cell.getStringCellValue().trim();
+            return s.isEmpty() ? null : s;
+        }
+        if (cell.getCellType() == CellType.NUMERIC) {
+            return String.valueOf(cell.getNumericCellValue());
+        }
+        return null;
+    }
+
+    /**
+     * Parse a cell holding a Vietnamese-formatted number.
+     * Accepts "1.234.567" (dots as thousand separators) and "1,234" /
+     * "1,234.56" (commas as thousand separators). Returns null if empty/unparseable.
+     */
     private BigDecimal toBigDecimalVN(Cell cell) {
         if (cell == null) return null;
         if (cell.getCellType() == CellType.NUMERIC) {
             return BigDecimal.valueOf(cell.getNumericCellValue());
         }
-        if (cell.getCellType() == CellType.STRING) {
-            String raw = cell.getStringCellValue().trim();
-            if (raw.isBlank()) return null;
-            // Strip locale‑specific separators then parse
-            String cleaned = raw.replaceAll("[\\u2009\\s]", "");       // narrow no‑break space, regular space
-            // Replace Vietnamese comma/thousand‑dot patterns with nothing,
-            // then replace remaining comma with dot for decimal.
-            // e.g. "1.234.567" → "1234567",  "1.234,56" → "1234.56"
-            cleaned = cleaned.replace(".", "");          // drop thousand dots
-            cleaned = cleaned.replace(",", ".");          // keep decimal comma→dot
+        if (cell.getCellType() != CellType.STRING) {
+            return null;
+        }
+        String raw = cell.getStringCellValue().trim();
+        if (raw.isEmpty()) return null;
+
+        String cleaned = raw.replaceAll("[\\s\\u2009]", "");
+        boolean hasCommaDecimal = cleaned.contains(",") && cleaned.contains(".")
+                && cleaned.indexOf(',') > cleaned.lastIndexOf('.');
+        if (hasCommaDecimal) {
+            // "1.234,56" → dots are thousand separators, comma is decimal
+            cleaned = cleaned.replace(".", "").replace(",", ".");
+        } else {
+            // "1.234.567" or "1,234,567" → all separators are thousands
+            cleaned = cleaned.replace(".", "").replace(",", "");
+        }
+        try {
+            return new BigDecimal(cleaned);
+        } catch (NumberFormatException e) {
+            log.warn("Could not parse amount '{}': {}", raw, e.getMessage());
+            return null;
+        }
+    }
+
+    /** Parse a date cell. Handles DD/MM/YYYY strings and Excel numeric dates. */
+    private LocalDate toLocalDate(Cell cell) {
+        if (cell == null) return null;
+        if (cell.getCellType() == CellType.NUMERIC
+                && DateUtil.isCellDateFormatted(cell)) {
+            return cell.getLocalDateTimeCellValue().toLocalDate();
+        }
+        String s = textOf(cell);
+        if (s == null) return null;
+        try {
+            return LocalDate.parse(s, VN_DATE);
+        } catch (Exception ignored) {
             try {
-                return new BigDecimal(cleaned);
-            } catch (NumberFormatException e) {
-                log.warn("Could not parse Vietnamese number '{}': {}", raw, e);
+                return LocalDate.parse(s);   // ISO yyyy-MM-dd fallback
+            } catch (Exception ignored2) {
                 return null;
             }
         }
-        return null;
     }
 
-    /** Convert a Java cell to LocalDate. Handles both numeric Excel dates
-     * and string dates. Tries DD/MM/YYYY first for string cells. */
-    private LocalDate toLocalDate(Cell cell) {
-        if (cell.getCellType() == CellType.NUMERIC) {
-            // Excel serial date → Java LocalDate via java.time.LocalDate.ofEpochDay(...)
-            // Excel epoch is 1900‑01‑0DayOffset; for simplicity treat as date object
-            // and let the caller decide. We'll just parse the string form instead.
-            return null;
-        }
-        if (cell.getCellType() == CellType.STRING) {
-            String s = cell.getStringCellValue().trim();
-            if (s.isBlank()) return null;
-            // Try DD/MM/YYYY
-            try {
-                return LocalDate.parse(s, DateTimeFormatter.ofPattern("dd/MM/yyyy"));
-            } catch (Exception ignored) {
-                // fall through to standard ISO parsing
-            }
-            // Try ISO yyyy-MM-dd
-            try {
-                return LocalDate.parse(s);
-            } catch (Exception ignored2) {
-                // ignore
-            }
-        }
-        return null;
-    }
-
-    // ------------ DTOs & helpers unchanged -----------------
-    @Transactional
     public ImportBatchResponse getBatch(Long id) {
         ImportBatch batch = importBatchRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("Import batch not found: " + id));
