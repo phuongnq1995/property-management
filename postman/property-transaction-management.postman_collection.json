@@ -97,12 +97,12 @@
                 {
                   "key": "file",
                   "type": "file",
-                  "src": "sample-bank-statement.xlsx"
+                  "src": "SaoKeTK_28082026_26102026.xlsx"
                 },
                 {
                   "key": "request",
                   "type": "text",
-                  "value": "{\n  \"fileName\": \"january-statement.xlsx\",\n  \"bankName\": \"Chase\",\n  \"statementStartDate\": \"2026-01-01\",\n  \"statementEndDate\": \"2026-01-31\",\n  \"notes\": \"January 2026 import\"\n}"
+                  "value": "{\n  \"fileName\": \"SaoKeTK_28082026_26102026.xlsx\",\n  \"bankName\": \"Techcombank\",\n  \"statementStartDate\": \"2026-08-28\",\n  \"statementEndDate\": \"2026-10-26\",\n  \"notes\": \"Techcombank statement import\"\n}"
                 }
               ]
             },
@@ -111,7 +111,7 @@
               "host": ["{{baseUrl}}"],
               "path": ["api", "v1", "imports"]
             },
-            "description": "Upload a bank-exported .xlsx. Expected columns (header row): Date, Value Date, Description, Reference, Amount, Currency, Balance. Each record is auto-tagged with a category."
+            "description": "Upload a bank-exported .xlsx. Supports both standard format (Date, Value Date, Description, Reference, Amount, Currency, Balance) and Vietnamese bank format (Techcombank style: col 2 date DD/MM/YYYY, col 7 remitter, col 18 details, col 32 debit, col 38 credit, col 43 balance). Format is auto-detected from the header row."
           },
           "response": []
         },

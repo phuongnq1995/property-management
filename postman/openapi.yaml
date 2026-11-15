@@ -96,10 +96,25 @@ paths:
       summary: Import a bank Excel file
       operationId: importBankFile
       description: |
-        Upload a bank-exported .xlsx. Expected columns (header row, case-insensitive):
-        `Date`, `Value Date`, `Description`, `Reference`, `Amount`, `Currency`, `Balance`.
-        Positive amount = credit, negative = debit.
-        Every record is auto-tagged with a category using the active rules.
+        Upload a bank-exported .xlsx. The application supports two formats:
+
+        1. **Standard format** (columns header row, case‑insensitive):
+           `Date`, `Value Date`, `Description`, `Reference`, `Amount`, `Currency`, `Balance`.
+           Positive amount = credit, negative = debit.
+
+        2. **Vietnamese bank format** (Techcombank / Sacombank / Vietcombank style):
+           A fixed‑width table below header rows. Expected column positions
+           (1‑indexed):
+           - Col 2  : Transaction Date (DD/MM/YYYY)
+           - Col 7  : Remitter / Counterparty
+           - Col 18: Details / Description
+           - Col 32: Debit (money out → stored as negative)
+           - Col 38: Credit (money in)
+           - Col 43: Running balance
+           Amounts use comma thousand‑separators (e.g. `1.234.567` or `1,234.56`).
+           Currency is always VND.
+
+        The system auto‑detects the format based on header‑row keywords.
       requestBody:
         required: true
         content:
@@ -115,10 +130,10 @@ paths:
                   description: JSON-serialized BankTransactionImportRequest
                   example: |
                     {
-                      "fileName": "january-statement.xlsx",
-                      "bankName": "Chase",
-                      "statementStartDate": "2026-01-01",
-                      "statementEndDate": "2026-01-31",
+                      "fileName": "statement.xlsx",
+                      "bankName": "Techcombank",
+                      "statementStartDate": "2026-08-28",
+                      "statementEndDate": "2026-10-26",
                       "notes": "January 2026 import"
                     }
       responses:
