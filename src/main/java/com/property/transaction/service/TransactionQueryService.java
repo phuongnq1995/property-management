@@ -102,7 +102,8 @@ public class TransactionQueryService {
                 switch (f.getAmountDirection().toUpperCase()) {
                     case "CREDIT" -> predicates.add(cb.greaterThan(root.get("amount"), BigDecimal.ZERO));
                     case "DEBIT"  -> predicates.add(cb.lessThan(root.get("amount"), BigDecimal.ZERO));
-                    case "ALL", default -> { /* no filter */ }
+                    case "ALL"    -> {}  // no filter for ALL
+                    default       -> {}  // no filter for unrecognized values
                 }
             }
 

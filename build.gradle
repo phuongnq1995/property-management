@@ -6,7 +6,10 @@ plugins {
 
 group = 'com.property'
 version = '0.0.1-SNAPSHOT'
-sourceCompatibility = '21'
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
 
 repositories {
     mavenCentral()

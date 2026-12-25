@@ -2,17 +2,18 @@ package com.property.transaction.service;
 
 import com.property.transaction.domain.BankTransaction;
 import com.property.transaction.domain.ImportBatch;
+import com.property.transaction.dto.BankTransactionImportRequest;
 import com.property.transaction.dto.BankTransactionRecordDto;
 import com.property.transaction.dto.ImportBatchResponse;
 import com.property.transaction.repository.BankTransactionRepository;
 import com.property.transaction.repository.ImportBatchRepository;
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -26,13 +27,21 @@ import java.util.List;
  * auto-tags the category via CategoryRuleService, and persists the batch.
  */
 @Service
-@RequiredArgsConstructor
-@Slf4j
 public class BankImportService {
+
+    private static final Logger log = LoggerFactory.getLogger(BankImportService.class);
 
     private final ImportBatchRepository importBatchRepository;
     private final BankTransactionRepository bankTransactionRepository;
     private final CategoryRuleService categoryRuleService;
+
+    public BankImportService(ImportBatchRepository importBatchRepository,
+                             BankTransactionRepository bankTransactionRepository,
+                             CategoryRuleService categoryRuleService) {
+        this.importBatchRepository = importBatchRepository;
+        this.bankTransactionRepository = bankTransactionRepository;
+        this.categoryRuleService = categoryRuleService;
+    }
 
     /**
      * Import a bank Excel file.
