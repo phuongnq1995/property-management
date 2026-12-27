@@ -1,4 +1,4 @@
--- V3__category_detection.sql
+-- V4__category_detection.sql
 -- Async category detection: jobs, confirmation batches, and per-record detection state.
 
 -- One row per async detection run triggered after an import.

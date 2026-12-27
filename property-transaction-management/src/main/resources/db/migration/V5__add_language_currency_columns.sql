@@ -1,4 +1,4 @@
--- V4__add_language_currency_columns.sql
+-- V5__add_language_currency_columns.sql
 -- Add language and currency columns to users table
 
 -- Language column (default 'vi' for Vietnamese)
