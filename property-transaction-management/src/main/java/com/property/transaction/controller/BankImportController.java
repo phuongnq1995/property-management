@@ -1,6 +1,5 @@
 package com.property.transaction.controller;
 
-import com.property.transaction.dto.BankTransactionImportRequest;
 import com.property.transaction.dto.ImportBatchResponse;
 import com.property.transaction.dto.BankTransactionRecordDto;
 import com.property.transaction.dto.JobRunStatusResponse;
@@ -23,6 +22,7 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 
@@ -68,7 +68,29 @@ public class BankImportController {
     @PostMapping(consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<JobRunStatusResponse> importBankFile(
             @RequestPart("file") MultipartFile file,
-            @RequestPart("request") BankTransactionImportRequest request) throws Exception {
+            @RequestPart("fileName") String fileName,
+            @RequestPart("bankName") String bankName,
+            @RequestPart("statementStartDate") String statementStartDateStr,
+            @RequestPart("statementEndDate") String statementEndDateStr,
+            @RequestPart(required = false) String notes) throws Exception {
+
+        // Validate required metadata (mirrors BankTransactionImportRequest constraints)
+        if (fileName == null || fileName.isBlank()) {
+            throw new IllegalArgumentException("fileName is required");
+        }
+        if (bankName == null || bankName.isBlank()) {
+            throw new IllegalArgumentException("bankName is required");
+        }
+
+        LocalDate statementStartDate;
+        LocalDate statementEndDate;
+        try {
+            statementStartDate = LocalDate.parse(statementStartDateStr);
+            statementEndDate = LocalDate.parse(statementEndDateStr);
+        } catch (Exception e) {
+            throw new IllegalArgumentException(
+                    "statementStartDate and statementEndDate must be ISO dates (yyyy-MM-dd)");
+        }
 
         // Generate a unique job ID
         UUID jobId = UUID.randomUUID();
@@ -81,11 +103,11 @@ public class BankImportController {
 
         // Create ImportBatch first (status starts as PROCESSING)
         ImportBatch importBatch = new ImportBatch();
-        importBatch.setFileName(request.getFileName());
-        importBatch.setBankName(request.getBankName());
-        importBatch.setStatementStartDate(request.getStatementStartDate());
-        importBatch.setStatementEndDate(request.getStatementEndDate());
-        importBatch.setNotes(request.getNotes());
+        importBatch.setFileName(fileName);
+        importBatch.setBankName(bankName);
+        importBatch.setStatementStartDate(statementStartDate);
+        importBatch.setStatementEndDate(statementEndDate);
+        importBatch.setNotes(notes);
         importBatch.setStatus("PROCESSING");
         importBatch = importBatchRepository.save(importBatch);
 

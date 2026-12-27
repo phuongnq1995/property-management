@@ -1,60 +1,55 @@
 package com.property.transaction.service;
 
-import com.property.transaction.domain.BankTransaction;
 import com.property.transaction.domain.ImportBatch;
 import com.property.transaction.domain.JobRun;
-import com.property.transaction.repository.BankTransactionRepository;
 import com.property.transaction.repository.ImportBatchRepository;
 import com.property.transaction.repository.JobRunRepository;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.PersistenceContext;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.TransactionStatus;
-import org.springframework.transaction.support.TransactionCallbackWithoutResult;
-import org.springframework.transaction.support.TransactionTemplate;
 
-import java.io.*;
-import java.math.BigDecimal;
-import java.nio.file.*;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.time.Instant;
-import java.util.*;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+/**
+ * Async file processing for bank statement imports.
+ *
+ * processJob is @Async("fileProcessingExecutor") and delegates the actual .xlsx parsing
+ * to BankImportService.importStagedFile (Apache POI) instead of reading the binary file
+ * as text CSV — the previous BufferedReader approach corrupted .xlsx files and caused
+ * async job failures after the 202 Accepted response.
+ *
+ * Deletes the staged file in a finally block via Files.deleteIfExists.
+ * Expects ImportBatch and JobRun to already exist.
+ */
 @Service
 public class AsyncFileService {
 
     private static final Logger log = LoggerFactory.getLogger(AsyncFileService.class);
-    private static final int BATCH_SIZE = 1000;
 
     private final JobRunRepository jobRunRepository;
-    private final BankTransactionRepository bankTransactionRepository;
     private final ImportBatchRepository importBatchRepository;
-    private final TransactionTemplate transactionTemplate;
-    private final EntityManager entityManager;
+    private final BankImportService bankImportService;
 
     public AsyncFileService(JobRunRepository jobRunRepository,
-                            BankTransactionRepository bankTransactionRepository,
                             ImportBatchRepository importBatchRepository,
-                            TransactionTemplate transactionTemplate,
-                            EntityManager entityManager) {
+                            BankImportService bankImportService) {
         this.jobRunRepository = jobRunRepository;
-        this.bankTransactionRepository = bankTransactionRepository;
         this.importBatchRepository = importBatchRepository;
-        this.transactionTemplate = transactionTemplate;
-        this.entityManager = entityManager;
+        this.bankImportService = bankImportService;
     }
 
     /**
-     * @Async("fileProcessingExecutor") - NO @Transactional on this method.
-     * Processes the staged file line-by-line via BufferedReader, persisting parsed
-     * BankTransaction records in batches of 1000 via TransactionTemplate (saveAll+flush+clear).
-     * Progress updates commit immediately; FAILED states never roll back because
-     * each batch is an isolated transaction.
-     * Deletes the staged file in a finally block via Files.deleteIfExists.
-     * Expects ImportBatch to already exist and be linked to the JobRun.
+     * Process a staged import file asynchronously.
+     *
+     * @param jobId            the JobRun id
+     * @param stagedFilePath   path to the staged file on disk (.xlsx)
+     * @param importBatchId    the ImportBatch id
      */
     @Async("fileProcessingExecutor")
     public void processJob(UUID jobId, String stagedFilePath, Long importBatchId) {
@@ -69,44 +64,10 @@ public class AsyncFileService {
         jobRunRepository.save(jobRun);
 
         File file = new File(stagedFilePath);
-        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
-            String line;
-            List<BankTransaction> batch = new ArrayList<>();
-            AtomicLong processedRows = new AtomicLong(0);
+        try {
+            int processedRows = bankImportService.importStagedFile(file, importBatch);
 
-            // Skip header line
-            if ((line = reader.readLine()) == null) {
-                // Empty file
-                completeJob(jobRun, importBatch, JobRun.Status.COMPLETED, 0L);
-                return;
-            }
-
-            while ((line = reader.readLine()) != null) {
-                // Parse each line into a BankTransaction
-                String[] parts = line.split(",", -1);
-                if (parts.length >= 3) {
-                    BankTransaction tx = new BankTransaction();
-                    tx.setImportBatch(importBatch);
-                    tx.setTransactionDate(parseDate(parts[0].trim()));
-                    tx.setDescription(parts[1].trim());
-                    tx.setAmount(new BigDecimal(parts[2].trim()));
-                    tx.setCurrency("USD");
-                    batch.add(tx);
-                }
-
-                // Flush batch when it reaches BATCH_SIZE
-                if (batch.size() >= BATCH_SIZE) {
-                    flushBatch(batch, processedRows);
-                    batch.clear();
-                }
-            }
-
-            // Save remaining records
-            if (!batch.isEmpty()) {
-                flushBatch(batch, processedRows);
-            }
-
-            completeJob(jobRun, importBatch, JobRun.Status.COMPLETED, processedRows.get());
+            completeJob(jobRun, importBatch, JobRun.Status.COMPLETED, processedRows);
         } catch (Exception e) {
             log.error("Error processing job {}: {}", jobId, e.getMessage(), e);
             failedJob(jobRun, importBatch, e.getMessage());
@@ -119,32 +80,6 @@ public class AsyncFileService {
                 log.warn("Could not delete staged file {}: {}", stagedFilePath, e.getMessage());
             }
         }
-    }
-
-    private java.time.LocalDate parseDate(String dateStr) {
-        // Expected format: DD/MM/YYYY (VND statements often use this format)
-        try {
-            String[] dmY = dateStr.split("/");
-            if (dmY.length == 3) {
-                return java.time.LocalDate.of(Integer.parseInt(dmY[2]), Integer.parseInt(dmY[1]), Integer.parseInt(dmY[0]));
-            }
-        } catch (Exception e) {
-            log.warn("Could not parse date '{}', using today", dateStr);
-        }
-        return java.time.LocalDate.now();
-    }
-
-    private void flushBatch(List<BankTransaction> batch, AtomicLong processedRows) {
-        transactionTemplate.execute(new TransactionCallbackWithoutResult() {
-            @Override
-            protected void doInTransactionWithoutResult(TransactionStatus status) {
-                bankTransactionRepository.saveAll(batch);
-                bankTransactionRepository.flush();
-                entityManager.clear();
-                long currentCount = processedRows.addAndGet(batch.size());
-                log.debug("Flushed batch of {} records (running total: {})", batch.size(), currentCount);
-            }
-        });
     }
 
     private void completeJob(JobRun jobRun, ImportBatch importBatch, JobRun.Status status, long processedRows) {
