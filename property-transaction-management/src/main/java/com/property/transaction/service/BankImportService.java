@@ -20,7 +20,6 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -28,13 +27,7 @@ import org.apache.poi.openxml4j.exceptions.InvalidFormatException;
 
 /**
  * Reads a bank-exported Excel file, parses each row into a BankTransaction,
- * auto-tags the category via CategoryRuleService, persists the batch, and
- * kicks off async category detection once the import commits.
- *
- * Two formats are supported, auto-detected from the header row:
- * 1. Standard: Date(0), Value Date(1), Description(2), Reference(3), Amount(4), Currency(5), Balance(6)
- * 2. Vietnamese bank layout (1-indexed columns, POI is 0-indexed, so subtract 1):
- *    Date(1), Value Date(6), Description(17), Reference(31), Debit(31), Credit(37), Balance(42); currency VND
+ * auto-tags the category via CategoryRuleService, and persists the batch.
  */
 @Service
 public class BankImportService {
@@ -44,25 +37,20 @@ public class BankImportService {
     private final ImportBatchRepository importBatchRepository;
     private final BankTransactionRepository bankTransactionRepository;
     private final CategoryRuleService categoryRuleService;
-    private final CategoryDetectionService detectionService;
 
     public BankImportService(ImportBatchRepository importBatchRepository,
                              BankTransactionRepository bankTransactionRepository,
-                             CategoryRuleService categoryRuleService,
-                             CategoryDetectionService detectionService) {
+                             CategoryRuleService categoryRuleService) {
         this.importBatchRepository = importBatchRepository;
         this.bankTransactionRepository = bankTransactionRepository;
         this.categoryRuleService = categoryRuleService;
-        this.detectionService = detectionService;
     }
 
     /**
      * Import a bank Excel file.
      *
      * Expected columns (header row, case-insensitive):
-     *   Standard: Date, Value Date, Description, Reference, Amount, Currency, Balance
-     *   Vietnamese: 2 date (DD/MM/YYYY), 7 counterparty, 18 description,
-     *               32 debit (store negative), 38 credit, 43 balance; currency VND
+     *   Date, Value Date, Description, Reference, Amount, Currency, Balance
      *
      * @param file    the uploaded .xlsx file
      * @param request metadata about the import
@@ -84,47 +72,11 @@ public class BankImportService {
         batch = importBatchRepository.save(batch);
 
         try (var workbook = new XSSFWorkbook(file.getInputStream())) {
-<<<<<<< Updated upstream
             processWorkbook(workbook, batch);
 
             batch.setUpdatedAt(LocalDateTime.now());
             importBatchRepository.save(batch);
             return toResponse(batch);
-=======
-            Sheet sheet = workbook.getSheetAt(0);
-
-            // Detect format from header row (once, before parsing data rows)
-            int descriptionCol = detectFormat(sheet.getRow(0));
-
-            List<BankTransaction> records = new ArrayList<>();
-
-            for (Row row : sheet) {
-                if (row.getRowNum() == 0) continue; // skip header
-
-                BankTransaction tx = parseRow(row, batch, descriptionCol);
-                if (tx == null) continue;
-
-                CategoryRuleService.MatchResult match = categoryRuleService.categorize(tx.getDescription());
-                if (match != null) {
-                    tx.setCategory(match.category());
-                    tx.setAutoTagged(true);
-                    tx.setMatchedRule(match.matchedRule());
-                    autoTagged++;
-                } else {
-                    uncategorized++;
-                }
-
-                records.add(tx);
-            }
-
-            bankTransactionRepository.saveAll(records);
-
-            batch.setTotalRecords(records.size());
-            batch.setAutoTaggedRecords(autoTagged);
-            batch.setManualTaggedRecords(manualTagged);
-            batch.setUncategorizedRecords(uncategorized);
-            batch.setStatus("COMPLETED");
->>>>>>> Stashed changes
         } catch (IOException e) {
             batch.setStatus("FAILED");
             batch.setUpdatedAt(LocalDateTime.now());
@@ -148,7 +100,6 @@ public class BankImportService {
         batch.setStatus("PROCESSING");
         importBatchRepository.save(batch);
 
-<<<<<<< Updated upstream
         try (var workbook = new XSSFWorkbook(stagedFile)) {
             return processWorkbook(workbook, batch);
         } catch (IOException | InvalidFormatException e) {
@@ -174,95 +125,50 @@ public class BankImportService {
                 .filter(t -> !t.isAutoTagged() && t.getCategory() == null).count());
         batch.setStatus("COMPLETED");
         return records.size();
-=======
-        // Detection runs async after the import commits.
-        detectionService.startDetection(batch.getId());
-
-        return toResponse(batch);
->>>>>>> Stashed changes
     }
 
-    /** Detect import format from the header row. Returns the 0-indexed column of the Description field. */
-    private int detectFormat(Row headerRow) {
-        // Check if Description/Details is at column 17 (Vietnamese layout)
-        Cell descCell = headerRow.getCell(17);
-        if (descCell != null && !descCell.getStringCellValue().trim().isBlank()) {
-            String headerValue = descCell.getStringCellValue().trim();
-            if (headerValue.equalsIgnoreCase("Details") || headerValue.equalsIgnoreCase("Description")) {
-                return 17; // Vietnamese layout detected
-            }
-        }
-
-        // Check standard format: Description at column 2
-        Cell descCell2 = headerRow.getCell(2);
-        if (descCell2 != null && !descCell2.getStringCellValue().trim().isBlank()) {
-            String headerValue = descCell2.getStringCellValue().trim();
-            if (headerValue.equalsIgnoreCase("Description")) {
-                return 2; // Standard layout detected
-            }
-        }
-
-        // Default to standard format
-        return 2;
-    }
-
-    /** Parse a data row using the detected format. */
-    private BankTransaction parseRow(Row row, ImportBatch batch, int descriptionCol) {
+    private BankTransaction parseRow(Row row, ImportBatch batch) {
         try {
             BankTransaction tx = new BankTransaction();
             tx.setImportBatch(batch);
 
-            // Determine column mapping based on format
-            boolean vietnamese = (descriptionCol == 17);
-
-            int dateCol = vietnamese ? 1 : 0;
-            int valueDateCol = vietnamese ? 6 : 1;
-            int amountCol = vietnamese ? 31 : 4;
-            int currencyCol = vietnamese ? 37 : 5;
-            int balanceCol = vietnamese ? 42 : 6;
-            int referenceCol = vietnamese ? 31 : 3;
-
             // Date
-            Cell dateCell = row.getCell(dateCol);
+            Cell dateCell = row.getCell(0);
             if (dateCell == null) return null;
             tx.setTransactionDate(toLocalDate(dateCell));
 
             // Value date (optional)
-            Cell valueCell = row.getCell(valueDateCol);
+            Cell valueCell = row.getCell(1);
             if (valueCell != null) {
                 tx.setValueDate(toLocalDate(valueCell));
             }
 
             // Description
-            Cell descCell = row.getCell(descriptionCol);
+            Cell descCell = row.getCell(2);
             if (descCell == null || descCell.getStringCellValue().isBlank()) return null;
             tx.setDescription(descCell.getStringCellValue().trim());
 
-            // Reference (optional)
-            Cell refCell = row.getCell(referenceCol);
+            // Reference
+            Cell refCell = row.getCell(3);
             if (refCell != null) {
                 tx.setReference(refCell.getStringCellValue().trim());
             }
 
-            // Amount (Debit in Vietnamese format)
-            Cell amtCell = row.getCell(amountCol);
-            if (amtCell != null) {
-                tx.setAmount(toBigDecimal(amtCell));
-            } else {
-                return null;
-            }
+            // Amount
+            Cell amtCell = row.getCell(4);
+            if (amtCell == null) return null;
+            tx.setAmount(toBigDecimal(amtCell));
 
             // Currency
-            Cell curCell = row.getCell(currencyCol);
+            Cell curCell = row.getCell(5);
             if (curCell != null) {
                 tx.setCurrency(curCell.getStringCellValue().trim());
             } else {
-                // Default currency based on format
-                tx.setCurrency(vietnamese ? "VND" : "USD");
+                tx.setCurrency("USD");
             }
 
             // Running balance (optional)
-            Cell balCell = row.getCell(balanceCol);
+            Cell balCell = row.getCell(6);
             if (balCell != null) {
                 tx.setRunningBalance(toBigDecimal(balCell));
             }
@@ -375,7 +281,6 @@ public class BankImportService {
         if (cell.getCellType() == CellType.NUMERIC) {
             return cell.getLocalDateTimeCellValue().toLocalDate();
         }
-<<<<<<< Updated upstream
         String s = cell.getStringCellValue().trim();
         try {
             return LocalDate.parse(s); // ISO yyyy-MM-dd
@@ -386,14 +291,6 @@ public class BankImportService {
                 return LocalDate.of(Integer.parseInt(dmY[2]), Integer.parseInt(dmY[1]), Integer.parseInt(dmY[0]));
             }
             throw e;
-=======
-        String raw = cell.getStringCellValue().trim();
-        // Vietnamese statements use DD/MM/YYYY; fall back to ISO yyyy-MM-dd
-        try {
-            return LocalDate.parse(raw, DateTimeFormatter.ofPattern("dd/MM/yyyy"));
-        } catch (Exception e) {
-            return LocalDate.parse(raw);
->>>>>>> Stashed changes
         }
     }
 
