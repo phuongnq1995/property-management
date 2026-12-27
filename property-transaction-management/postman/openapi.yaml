@@ -125,17 +125,28 @@ paths:
                 file:
                   type: string
                   format: binary
-                request:
+                fileName:
                   type: string
-                  description: JSON-serialized BankTransactionImportRequest
-                  example: |
-                    {
-                      "fileName": "statement.xlsx",
-                      "bankName": "Techcombank",
-                      "statementStartDate": "2026-08-28",
-                      "statementEndDate": "2026-10-26",
-                      "notes": "January 2026 import"
-                    }
+                  description: Original file name of the bank statement
+                  example: statement.xlsx
+                bankName:
+                  type: string
+                  description: Name of the bank that issued the statement
+                  example: Techcombank
+                statementStartDate:
+                  type: string
+                  format: date
+                  description: Start date of the statement period (ISO yyyy-MM-dd)
+                  example: 2026-08-28
+                statementEndDate:
+                  type: string
+                  format: date
+                  description: End date of the statement period (ISO yyyy-MM-dd)
+                  example: 2026-10-26
+                notes:
+                  type: string
+                  description: Optional import notes
+                  example: January 2026 import
       responses:
         '201':
           description: Batch created

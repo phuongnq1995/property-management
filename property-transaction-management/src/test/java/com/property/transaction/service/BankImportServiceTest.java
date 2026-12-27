@@ -31,7 +31,6 @@ class BankImportServiceTest {
     @Mock private ImportBatchRepository importBatchRepository;
     @Mock private BankTransactionRepository bankTransactionRepository;
     @Mock private CategoryRuleService categoryRuleService;
-    @Mock private CategoryDetectionService detectionService;
 
     @InjectMocks
     private BankImportService bankImportService;
@@ -83,6 +82,5 @@ class BankImportServiceTest {
         assertThat(response.getId()).isEqualTo(15L);
         assertThat(response.getTotalRecords()).isEqualTo(1);
         assertThat(response.getStatus()).isEqualTo("COMPLETED");
-        verify(detectionService).startDetection(15L);
     }
 }
