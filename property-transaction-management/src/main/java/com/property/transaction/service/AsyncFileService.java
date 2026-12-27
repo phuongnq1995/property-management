@@ -4,15 +4,8 @@ import com.property.transaction.domain.ImportBatch;
 import com.property.transaction.domain.JobRun;
 import com.property.transaction.repository.ImportBatchRepository;
 import com.property.transaction.repository.JobRunRepository;
-<<<<<<< Updated upstream
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
-=======
-import jakarta.persistence.EntityManager;
-import org.springframework.scheduling.annotation.Async;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.support.TransactionTemplate;
->>>>>>> Stashed changes
 
 import java.io.File;
 import java.io.IOException;
@@ -89,33 +82,6 @@ public class AsyncFileService {
         }
     }
 
-<<<<<<< Updated upstream
-=======
-    private java.time.LocalDate parseDate(String dateStr) {
-        // Expected format: DD/MM/YYYY (VND statements often use this format)
-        try {
-            String[] dmY = dateStr.split("/");
-            if (dmY.length == 3) {
-                return java.time.LocalDate.of(Integer.parseInt(dmY[2]), Integer.parseInt(dmY[1]), Integer.parseInt(dmY[0]));
-            }
-        } catch (Exception e) {
-            log.warn("Could not parse date '{}', using today", dateStr);
-        }
-        return java.time.LocalDate.now();
-    }
-
-    private void flushBatch(List<BankTransaction> batch, AtomicLong processedRows) {
-        transactionTemplate.execute((status) -> {
-            bankTransactionRepository.saveAll(batch);
-            bankTransactionRepository.flush();
-            entityManager.clear();
-            long currentCount = processedRows.addAndGet(batch.size());
-            log.debug("Flushed batch of {} records (running total: {})", batch.size(), currentCount);
-            return null;
-        });
-    }
-
->>>>>>> Stashed changes
     private void completeJob(JobRun jobRun, ImportBatch importBatch, JobRun.Status status, long processedRows) {
         jobRun.setStatus(status);
         jobRun.setCompletedAt(Instant.now());
