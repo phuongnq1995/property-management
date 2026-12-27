@@ -9,11 +9,13 @@ import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.util.concurrent.Executor;
+import java.util.concurrent.ThreadPoolExecutor;
 
 /**
- * Enables @Async processing and provides a dedicated executor that:
- *  - runs detection jobs off the request thread (so imports return immediately)
- *  - propagates the caller's SecurityContext so the worker can resolve the
+ * Enables @Async processing and provides dedicated executors that:
+ *  - run detection jobs off the request thread (so imports return immediately)
+ *  - run file processing jobs off the request thread (so uploads return immediately)
+ *  - propagate the caller's SecurityContext so the worker can resolve the
  *    authenticated user for audit / confirmation attribution
  */
 @Configuration
@@ -28,6 +30,18 @@ public class AsyncConfig {
         executor.setQueueCapacity(200);
         executor.setThreadNamePrefix("category-detection-");
         executor.setTaskDecorator(securityContextCopyingDecorator());
+        executor.initialize();
+        return executor;
+    }
+
+    @Bean(name = "fileProcessingExecutor")
+    public Executor fileProcessingExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(2);
+        executor.setMaxPoolSize(5);
+        executor.setQueueCapacity(100);
+        executor.setThreadNamePrefix("file-processing-");
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
         executor.initialize();
         return executor;
     }

@@ -17,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 import jakarta.persistence.criteria.Predicate;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -101,8 +102,8 @@ public class TransactionQueryService {
                 switch (f.getAmountDirection().toUpperCase()) {
                     case "CREDIT" -> predicates.add(cb.greaterThan(root.get("amount"), BigDecimal.ZERO));
                     case "DEBIT"  -> predicates.add(cb.lessThan(root.get("amount"), BigDecimal.ZERO));
-                    case "ALL" -> { /* no filter */ }
-                    default -> { /* no filter */ }
+                    case "ALL"    -> {}  // no filter for ALL
+                    default       -> {}  // no filter for unrecognized values
                 }
             }
 
@@ -178,9 +179,6 @@ public class TransactionQueryService {
         dto.setAutoTagged(tx.isAutoTagged());
         dto.setMatchedRule(tx.getMatchedRule());
         dto.setConfidence(tx.getConfidence());
-        dto.setDetectionStatus(tx.getDetectionStatus());
-        dto.setDetectionConfidence(tx.getDetectionConfidence());
-        dto.setConfirmedAt(tx.getConfirmedAt());
         dto.setNotes(tx.getNotes());
         dto.setCreatedAt(tx.getCreatedAt());
         dto.setUpdatedAt(tx.getUpdatedAt());
