@@ -111,6 +111,9 @@ public class BankTransactionReviewService {
         dto.setAutoTagged(tx.isAutoTagged());
         dto.setMatchedRule(tx.getMatchedRule());
         dto.setConfidence(tx.getConfidence());
+        dto.setDetectionStatus(tx.getDetectionStatus());
+        dto.setDetectionConfidence(tx.getDetectionConfidence());
+        dto.setConfirmedAt(tx.getConfirmedAt());
         dto.setNotes(tx.getNotes());
         dto.setCreatedAt(tx.getCreatedAt());
         dto.setUpdatedAt(tx.getUpdatedAt());

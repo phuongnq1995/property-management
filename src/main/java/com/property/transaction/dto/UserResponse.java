@@ -10,4 +10,6 @@ public class UserResponse {
     private String fullName;
     private String role;
     private boolean active;
+    private String language;
+    private String currency;
 }

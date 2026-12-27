@@ -14,4 +14,6 @@ public interface CategoryRepository extends JpaRepository<Category, Long> {
     List<Category> findBySystemDefinedTrueOrderByName();
 
     List<Category> findBySystemDefinedFalseOrderByName();
+
+    java.util.Optional<Category> findByName(String name);
 }

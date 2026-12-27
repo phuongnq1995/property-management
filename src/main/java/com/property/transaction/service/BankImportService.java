@@ -12,6 +12,8 @@ import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
@@ -52,6 +54,7 @@ public class BankImportService {
     private final ImportBatchRepository importBatchRepository;
     private final BankTransactionRepository bankTransactionRepository;
     private final CategoryRuleService categoryRuleService;
+    private final CategoryDetectionService detectionService;
 
     private static final DateTimeFormatter VN_DATE = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
@@ -86,13 +89,16 @@ public class BankImportService {
 
         try (var workbook = new XSSFWorkbook(file.getInputStream())) {
             Sheet sheet = workbook.getSheetAt(0);
-            List<BankTransaction> records = new ArrayList<>();
 
             int headerRowIdx = findTransactionHeaderRow(sheet);
             if (headerRowIdx < 0) {
                 throw new RuntimeException(
                         "Could not locate the transaction table header row (expected 'Transaction Date' in column B)");
             }
+
+            final int BATCH_SIZE = 500;
+            List<BankTransaction> records = new ArrayList<>();
+            int totalRecords = 0;
 
             for (int r = headerRowIdx + 1; r <= sheet.getLastRowNum(); r++) {
                 Row row = sheet.getRow(r);
@@ -112,11 +118,22 @@ public class BankImportService {
                     uncategorized++;
                 }
                 records.add(tx);
+                totalRecords++;
+
+                // Save in batches to reduce memory pressure for large files
+                if (records.size() >= BATCH_SIZE) {
+                    bankTransactionRepository.saveAll(records);
+                    records.clear();
+                }
             }
 
-            bankTransactionRepository.saveAll(records);
+            // Save any remaining records
+            if (!records.isEmpty()) {
+                bankTransactionRepository.saveAll(records);
+                records.clear();
+            }
 
-            batch.setTotalRecords(records.size());
+            batch.setTotalRecords(totalRecords);
             batch.setAutoTaggedRecords(autoTagged);
             batch.setManualTaggedRecords(0);
             batch.setUncategorizedRecords(uncategorized);
@@ -129,7 +146,31 @@ public class BankImportService {
         batch.setUpdatedAt(LocalDateTime.now());
         importBatchRepository.save(batch);
 
+        // Kick off async category detection only AFTER this import transaction
+        // commits, so the worker always sees the persisted batch + records.
+        final Long batchId = batch.getId();
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            triggerDetection(batchId);
+                        }
+                    });
+        } else {
+            triggerDetection(batchId);
+        }
+
         return toResponse(batch);
+    }
+
+    /** Fire-and-forget detection kickoff; never fails the import. */
+    private void triggerDetection(Long batchId) {
+        try {
+            detectionService.startDetection(batchId);
+        } catch (Exception e) {
+            log.warn("Async detection kickoff failed (non-fatal) for batch {}: {}", batchId, e.getMessage());
+        }
     }
 
     /**

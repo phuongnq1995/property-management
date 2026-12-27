@@ -18,4 +18,8 @@ public class UserRequest {
 
     @NotBlank
     private String password;
+
+    private String language = "vi";
+
+    private String currency = "VND";
 }

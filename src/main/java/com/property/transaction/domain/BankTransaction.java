@@ -54,6 +54,16 @@ public class BankTransaction {
 
     private Double confidence;
 
+    /** PENDING / AUTO / NEEDS_CONFIRMATION / CONFIRMED / SKIPPED */
+    @Column(name = "detection_status", length = 30)
+    private String detectionStatus = "PENDING";
+
+    @Column(name = "detection_confidence")
+    private Double detectionConfidence;
+
+    @Column(name = "confirmed_at")
+    private LocalDateTime confirmedAt;
+
     @Column(columnDefinition = "TEXT")
     private String notes;
 

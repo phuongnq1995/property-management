@@ -42,6 +42,12 @@ public class User {
     private boolean active = true;
 
     @Column(nullable = false)
+    private String language = "vi";
+
+    @Column(nullable = false)
+    private String currency = "VND";
+
+    @Column(nullable = false)
     private LocalDateTime createdAt = LocalDateTime.now();
 
     @Column

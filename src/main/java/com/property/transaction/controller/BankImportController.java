@@ -7,6 +7,7 @@ import com.property.transaction.service.BankImportService;
 import com.property.transaction.service.BankTransactionReviewService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -29,10 +30,10 @@ public class BankImportController {
      * Upload a bank-exported Excel file. The file is parsed, each record is
      * auto-tagged with a category, and the batch is stored in the database.
      */
-    @PostMapping(consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<ImportBatchResponse> importBankFile(
-            @RequestPart("file") MultipartFile file,
-            @RequestPart("request") BankTransactionImportRequest request) {
+            @RequestParam("file") MultipartFile file,
+            @Valid BankTransactionImportRequest request) {
 
         ImportBatchResponse response = bankImportService.importExcel(file, request);
         return ResponseEntity.created(URI.create("/api/v1/imports/" + response.getId())).body(response);
@@ -79,7 +80,7 @@ public class BankImportController {
             @RequestHeader(value = "X-User-Id", required = false) Long userId) {
 
         String changedBy = userId != null ? userId.toString() : "system";
-        int count = reviewService.recategorizeBulk(request.getRecordIds(), request.getCategory(), changedBy);
+        int count = reviewService.recategorizeBulk(request.recordIds(), request.category(), changedBy);
         return ResponseEntity.ok("Updated " + count + " records");
     }
 

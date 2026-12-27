@@ -47,6 +47,14 @@ public class PropertyService {
         return toResponse(saved);
     }
 
+    public PropertyResponse getProperties() {
+
+        /*User owner = userRepository.findById(ownerId)
+            .orElseThrow(() -> new IllegalArgumentException("Owner not found: " + ownerId));*/
+
+        return null;
+    }
+
     public PropertyResponse getProperty(Long id) {
         Property property = propertyRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("Property not found: " + id));
@@ -76,4 +84,5 @@ public class PropertyService {
         response.setUpdatedAt(property.getUpdatedAt());
         return response;
     }
+
 }

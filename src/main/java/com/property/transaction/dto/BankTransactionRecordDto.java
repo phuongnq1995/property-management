@@ -57,6 +57,15 @@ public class BankTransactionRecordDto {
     /** Confidence score of the auto-categorization (0-1), null when not auto-tagged. */
     private Double confidence;
 
+    /** Async detection status: PENDING, AUTO, TENTATIVE, NEEDS_CONFIRMATION, PENDING_CONFIRMATION, CONFIRMED, REJECTED, UNMATCHED. */
+    private String detectionStatus;
+
+    /** Confidence score from the detection job (0-1). */
+    private Double detectionConfidence;
+
+    /** Timestamp when the user confirmed or manually assigned the category. */
+    private LocalDateTime confirmedAt;
+
     /** Free-form notes added by the user during review. */
     private String notes;
 

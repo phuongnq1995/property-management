@@ -29,4 +29,9 @@ public class PropertyController {
     public ResponseEntity<PropertyResponse> getProperty(@PathVariable Long id) {
         return ResponseEntity.ok(propertyService.getProperty(id));
     }
+
+    @GetMapping
+    public ResponseEntity<PropertyResponse> getProperties() {
+        return ResponseEntity.ok(propertyService.getProperties());
+    }
 }

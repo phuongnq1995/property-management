@@ -31,3 +31,5 @@ logs/
 *.war
 *.ear
 target/
+
+src/main/resources/application-local.yaml
