@@ -1,0 +1,723 @@
+{
+  "info": {
+    "name": "Property Transaction Management API",
+    "description": "REST API for property transaction management: authentication, bank Excel import with async category detection and user pre-selection learning, confirmation batches and direct transaction picking, manual review, property management, and filtered queries with aggregations.\n\n## Flow for FE integration\n1. `POST /api/v1/users` — register a user.\n2. `POST /api/auth/login` — sign in to obtain a JWT bearer token (stored in `{{token}}`).\n3. `POST /api/v1/properties` — add your properties.\n4. `POST /api/v1/imports` — upload a bank Excel file (multipart form fields: `file`, `fileName`, `bankName`, `statementStartDate`, `statementEndDate`, `notes`). Async category detection starts automatically after commit.\n5. `GET /api/v1/detection/{{importBatchId}}/job` — poll detection progress.\n6. `GET /api/v1/detection/{{importBatchId}}/batches` & `GET /api/v1/detection/{{importBatchId}}/transactions` — inspect proposed batches and unconfirmed transactions.\n7. `PATCH /api/v1/detection/batches/{{confirmationBatchId}}/confirm` or `PATCH /api/v1/detection/transactions/category` — confirm a batch or pick specific transactions belonging to a category (teaches future auto-categorization).\n8. `GET /api/v1/transactions/query` — filter + sums for dashboards.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Login",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "    const data = pm.response.json();",
+                  "    if (data.token) pm.collectionVariables.set('token', data.token);",
+                  "    if (data.id) pm.collectionVariables.set('userId', String(data.id));",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"john.doe@example.com\",\n  \"password\": \"P@ssw0rd123\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "login"]
+            },
+            "description": "Authenticate with email and password to receive a JWT token. Automatically saves `token` and `userId` to collection variables."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Users",
+      "item": [
+        {
+          "name": "Create user",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"john.doe@example.com\",\n  \"fullName\": \"John Doe\",\n  \"password\": \"P@ssw0rd123\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "users"]
+            },
+            "description": "Register a new user. Save the returned `id` into the `userId` collection variable, then call Auth -> Login."
+          },
+          "response": []
+        },
+        {
+          "name": "Get user",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/users/{{userId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "users", "{{userId}}"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Properties",
+      "item": [
+        {
+          "name": "Create property",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-User-Id", "value": "{{userId}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Lakeside Family Home\",\n  \"description\": \"3BR detached house with garden\",\n  \"address\": \"123 Lakeview Dr\",\n  \"city\": \"Austin\",\n  \"state\": \"TX\",\n  \"zipCode\": \"78701\",\n  \"type\": \"HOUSE\",\n  \"price\": 425000.00,\n  \"bedrooms\": 3,\n  \"bathrooms\": 2,\n  \"squareFootage\": 2100,\n  \"purchaseDate\": \"2024-06-15\",\n  \"primaryResidence\": true,\n  \"notes\": \"Owned outright, no mortgage\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/properties",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "properties"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get property",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/properties/1",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "properties", "1"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get properties",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/properties",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "properties"]
+            },
+            "description": "List properties (note: PropertyService.getProperties() is currently a stub returning null)."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Bank Import",
+      "item": [
+        {
+          "name": "Import bank Excel",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 201) {",
+                  "    const data = pm.response.json();",
+                  "    if (data.id) pm.collectionVariables.set('importBatchId', String(data.id));",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "SaoKeTK_28082026_26102026.xlsx"
+                },
+                {
+                  "key": "fileName",
+                  "type": "text",
+                  "value": "SaoKeTK_28082026_26102026.xlsx"
+                },
+                {
+                  "key": "bankName",
+                  "type": "text",
+                  "value": "Techcombank"
+                },
+                {
+                  "key": "statementStartDate",
+                  "type": "text",
+                  "value": "2026-08-28"
+                },
+                {
+                  "key": "statementEndDate",
+                  "type": "text",
+                  "value": "2026-10-26"
+                },
+                {
+                  "key": "notes",
+                  "type": "text",
+                  "value": "Techcombank statement import"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/imports",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "imports"]
+            },
+            "description": "Upload a Techcombank-style .xlsx statement using multipart form fields (`file`, `fileName`, `bankName`, `statementStartDate`, `statementEndDate`, `notes`). Saves `importBatchId` automatically and kicks off async category detection after commit."
+          },
+          "response": []
+        },
+        {
+          "name": "Get import batch",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/imports/{{importBatchId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "imports", "{{importBatchId}}"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List batch records",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/imports/{{importBatchId}}/records",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "imports", "{{importBatchId}}", "records"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Re-categorize record",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "X-User-Id", "value": "{{userId}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/imports/records/1/category?category=Mortgage Payment&reason=Monthly home loan",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "imports", "records", "1", "category"],
+              "query": [
+                { "key": "category", "value": "Mortgage Payment" },
+                { "key": "reason", "value": "Monthly home loan" }
+              ]
+            },
+            "description": "Manual review. The correction is audited and the system learns a better rule for future imports."
+          },
+          "response": []
+        },
+        {
+          "name": "Bulk re-categorize",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-User-Id", "value": "{{userId}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recordIds\": [1, 2, 3],\n  \"category\": \"Utilities\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/imports/records/category",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "imports", "records", "category"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Category Detection",
+      "item": [
+        {
+          "name": "Run detection for import batch",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "X-User-Id", "value": "{{userId}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/detection/{{importBatchId}}/run",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "detection", "{{importBatchId}}", "run"]
+            },
+            "description": "Start async category detection for an import batch. Returns 202 Accepted with the detection job ID immediately; safe to call again if a job is already PENDING or RUNNING."
+          },
+          "response": []
+        },
+        {
+          "name": "Get latest detection job",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/detection/{{importBatchId}}/job",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "detection", "{{importBatchId}}", "job"]
+            },
+            "description": "Poll the latest detection job status and phase (PRIOR_LEARNING, RULE_MATCH, CLUSTERING, AUTO_CREATE, DONE) for the import batch. Returns 204 No Content if no job has been started."
+          },
+          "response": []
+        },
+        {
+          "name": "List pending confirmation batches",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "    const data = pm.response.json();",
+                  "    if (data.pending && data.pending.length > 0) {",
+                  "        pm.collectionVariables.set('confirmationBatchId', String(data.pending[0].id));",
+                  "    }",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/detection/{{importBatchId}}/batches",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "detection", "{{importBatchId}}", "batches"]
+            },
+            "description": "List all pending confirmation batches for an import batch, including their member transactions so the user can pick which records belong to a category."
+          },
+          "response": []
+        },
+        {
+          "name": "Get confirmation batch details",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/detection/batches/{{confirmationBatchId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "detection", "batches", "{{confirmationBatchId}}"]
+            },
+            "description": "Get a single confirmation batch along with its member transactions."
+          },
+          "response": []
+        },
+        {
+          "name": "List transactions by detection status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/detection/{{importBatchId}}/transactions?status=NEEDS_CONFIRMATION",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "detection", "{{importBatchId}}", "transactions"],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "NEEDS_CONFIRMATION",
+                  "description": "Optional filter: PENDING, AUTO, TENTATIVE, NEEDS_CONFIRMATION, PENDING_CONFIRMATION, CONFIRMED, REJECTED, UNMATCHED"
+                }
+              ]
+            },
+            "description": "List transactions in an import batch with detectionStatus, detectionConfidence, and confirmedAt. Omit `status` to list all records."
+          },
+          "response": []
+        },
+        {
+          "name": "Pick transactions for category",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-User-Id", "value": "{{userId}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"category\": \"Utilities\",\n  \"transactionIds\": [1, 2]\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/detection/transactions/category",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "detection", "transactions", "category"]
+            },
+            "description": "Pick specific transactions (`transactionIds` or `recordIds`) that belong to `category`. Marks them CONFIRMED, removes them from any pending confirmation batches, logs audit records, and teaches rules so future imports auto-categorize matching descriptions to this user pre-selection."
+          },
+          "response": []
+        },
+        {
+          "name": "Confirm proposed batch",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-User-Id", "value": "{{userId}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"category\": \"Utilities\",\n  \"recordIds\": [1, 2]\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/detection/batches/{{confirmationBatchId}}/confirm",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "detection", "batches", "{{confirmationBatchId}}", "confirm"]
+            },
+            "description": "Confirm a pending confirmation batch. Body is optional: omit `category` to use `proposedCategory`, and omit `recordIds` to confirm all records in the batch (providing a subset reopens unpicked records as NEEDS_CONFIRMATION)."
+          },
+          "response": []
+        },
+        {
+          "name": "Reject proposed batch",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "X-User-Id", "value": "{{userId}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/detection/batches/{{confirmationBatchId}}/reject",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "detection", "batches", "{{confirmationBatchId}}", "reject"]
+            },
+            "description": "Reject a proposed confirmation batch: marks the batch REJECTED and leaves its transactions uncategorized."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Categories & Rules",
+      "item": [
+        {
+          "name": "List categories",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/categories?type=EXPENSE",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "categories"],
+              "query": [
+                { "key": "type", "value": "EXPENSE" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create category",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Home Improvement\",\n  \"description\": \"Renovations and upgrades\",\n  \"type\": \"EXPENSE\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/categories",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "categories"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update category",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Home Improvement\",\n  \"description\": \"Repairs, renovations and upgrades\",\n  \"type\": \"EXPENSE\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/categories/1",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "categories", "1"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete category",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/categories/1",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "categories", "1"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List rules",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/categories/rules",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "categories", "rules"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create rule",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pattern\": \"HOMEDepot\",\n  \"regex\": false,\n  \"caseInsensitive\": true,\n  \"category\": \"Home Improvement\",\n  \"priority\": 10,\n  \"enabled\": true\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/categories/rules",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "categories", "rules"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update rule",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pattern\": \"HOME DEPOT\",\n  \"regex\": false,\n  \"caseInsensitive\": true,\n  \"category\": \"Home Improvement\",\n  \"priority\": 10,\n  \"enabled\": true\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/categories/rules/1",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "categories", "rules", "1"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Toggle rule",
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/categories/rules/1/toggle?enabled=false",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "categories", "rules", "1", "toggle"],
+              "query": [
+                { "key": "enabled", "value": "false" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete rule",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/categories/rules/1",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "categories", "rules", "1"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Transaction Query",
+      "item": [
+        {
+          "name": "Query records (filter + sums)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/transactions/query?category=Mortgage Payment&startDate=2026-01-01&endDate=2026-12-31&amountDirection=DEBIT&page=0&size=50&sortBy=transactionDate&sortDir=desc",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "transactions", "query"],
+              "query": [
+                { "key": "category", "value": "Mortgage Payment" },
+                { "key": "startDate", "value": "2026-01-01" },
+                { "key": "endDate", "value": "2026-12-31" },
+                { "key": "amountDirection", "value": "DEBIT" },
+                { "key": "keyword", "value": "", "disabled": true },
+                { "key": "currency", "value": "", "disabled": true },
+                { "key": "importBatchId", "value": "", "disabled": true },
+                { "key": "minAmount", "value": "", "disabled": true },
+                { "key": "maxAmount", "value": "", "disabled": true },
+                { "key": "page", "value": "0" },
+                { "key": "size", "value": "50" },
+                { "key": "sortBy", "value": "transactionDate" },
+                { "key": "sortDir", "value": "desc" }
+              ]
+            },
+            "description": "Filter by category + date range; response includes netAmount, totalCredit, totalDebit, byCategory and byMonth breakdowns."
+          },
+          "response": []
+        },
+        {
+          "name": "Summary only (no records)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/transactions/query/summary?startDate=2026-01-01&endDate=2026-12-31",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "transactions", "query", "summary"],
+              "query": [
+                { "key": "startDate", "value": "2026-01-01" },
+                { "key": "endDate", "value": "2026-12-31" },
+                { "key": "category", "value": "", "disabled": true }
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Property Transactions (domain)",
+      "item": [
+        {
+          "name": "Create transaction",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-User-Id", "value": "{{userId}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"propertyId\": 1,\n  \"offerPrice\": 410000.00,\n  \"notes\": \"Full asking price, cash offer\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/transactions",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "transactions"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get transaction",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/transactions/1",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "transactions", "1"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update transaction status",
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/transactions/1/status?status=COMPLETED",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "transactions", "1", "status"],
+              "query": [
+                { "key": "status", "value": "COMPLETED" }
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8080" },
+    { "key": "userId", "value": "1" },
+    { "key": "token", "value": "" },
+    { "key": "importBatchId", "value": "1" },
+    { "key": "confirmationBatchId", "value": "1" }
+  ]
+}
