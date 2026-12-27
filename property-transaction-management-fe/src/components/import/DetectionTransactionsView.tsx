@@ -3,19 +3,15 @@ import { api } from '../../services/api';
 import { DetectionTransaction, Category, PickCategoryRequest } from '../../types';
 import { useToast } from '../../context/ToastContext';
 import { Badge } from '../common/Badge';
-import { Modal } from '../common/Modal';
 import {
   Search,
-  Filter,
   Check,
   X,
   ChevronDown,
-  ChevronUp,
   Download,
   Tag,
   Zap,
   Eye,
-  MoreHorizontal,
 } from 'lucide-react';
 
 import { formatCurrency } from '../../utils/formatCurrency';
@@ -50,11 +46,26 @@ export const DetectionTransactionsView: React.FC<DetectionTransactionsViewProps>
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
-  const [showCategoryPicker, setShowCategoryPicker] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState('');
   const [page, setPage] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
   const pageSize = 25;
+
+  const filteredTransactions = transactions.filter(t => {
+    if (searchQuery) {
+      const q = searchQuery.toLowerCase();
+      return (
+        t.description?.toLowerCase().includes(q) ||
+        t.suggestedCategory?.toLowerCase().includes(q) ||
+        t.category?.toLowerCase().includes(q)
+      );
+    }
+    if (filterStatus !== 'ALL') {
+      return t.detectionStatus === filterStatus;
+    }
+    return true;
+  });
+
+  const totalPages = Math.max(1, Math.ceil(filteredTransactions.length / pageSize));
 
   const loadTransactions = useCallback(async () => {
     setIsLoading(true);
@@ -62,7 +73,6 @@ export const DetectionTransactionsView: React.FC<DetectionTransactionsViewProps>
       const status = filterStatus !== 'ALL' ? filterStatus : undefined;
       const data = await api.imports.getDetectionTransactions(batchId, status);
       setTransactions(data);
-      setTotalPages(Math.ceil(data.length / pageSize));
     } catch (err: any) {
       error('Failed to load transactions', err?.message);
     } finally {
@@ -75,21 +85,6 @@ export const DetectionTransactionsView: React.FC<DetectionTransactionsViewProps>
     setSelectedIds([]);
     setPage(0);
   }, [loadTransactions]);
-
-  // Keep filterStatus in sync with API expected values
-  const apiFilterStatus = filterStatus === 'NEEDS_REVIEW' ? 'NEEDS_CONFIRMATION' : filterStatus;
-
-  const filteredTransactions = transactions.filter(t => {
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase();
-      return (
-        t.description?.toLowerCase().includes(q) ||
-        t.suggestedCategory?.toLowerCase().includes(q) ||
-        t.category?.toLowerCase().includes(q)
-      );
-    }
-    return true;
-  });
 
   const paginatedTransactions = filteredTransactions.slice(page * pageSize, (page + 1) * pageSize);
 
@@ -115,7 +110,6 @@ export const DetectionTransactionsView: React.FC<DetectionTransactionsViewProps>
       };
       await api.imports.pickCategoryForRecords(data);
       success('Records Updated', `Applied "${selectedCategory}" to ${selectedIds.length} transactions`);
-      setShowCategoryPicker(false);
       setSelectedIds([]);
       setSelectedCategory('');
       loadTransactions();
@@ -141,7 +135,12 @@ export const DetectionTransactionsView: React.FC<DetectionTransactionsViewProps>
   };
 
   const formatDate = (dateStr: string) => {
-    return new Date(dateStr).toLocaleDateString('vi-VN', { month: 'short', day: 'numeric', year: 'numeric' });
+    // Slice ISO string to avoid timezone shifts; treat as calendar date
+    if (!dateStr) return '';
+    // Handles both 'yyyy-MM-dd' and full ISO timestamps
+    const datePart = dateStr.split('T')[0] || dateStr;
+    const [year, month, day] = datePart.split('-');
+    return `${day}/${month}/${year}`;
   };
 
   const getStatusBadge = (status: DetectionTransaction['detectionStatus']) => {
@@ -216,8 +215,9 @@ export const DetectionTransactionsView: React.FC<DetectionTransactionsViewProps>
             <button
               onClick={onClose}
               className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
+              aria-label="Close"
             >
-              <MoreHorizontal className="w-5 h-5" />
+              <X className="w-5 h-5" />
             </button>
           )}
         </div>
@@ -243,14 +243,20 @@ export const DetectionTransactionsView: React.FC<DetectionTransactionsViewProps>
             className="px-3 py-2 text-sm rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
           >
             <option value="ALL">All Statuses</option>
-            <option value="AUTO">Auto</option>
-            <option value="TENTATIVE">Tentative</option>
-            <option value="NEEDS_CONFIRMATION">Needs Confirmation</option>
-            <option value="PENDING_CONFIRMATION">Pending Confirmation</option>
-            <option value="CONFIRMED">Confirmed</option>
-            <option value="REJECTED">Rejected</option>
-            <option value="UNMATCHED">Unmatched</option>
-            <option value="PENDING">Pending</option>
+            <optgroup label="Auto-matched">
+              <option value="AUTO">Auto</option>
+              <option value="TENTATIVE">Tentative</option>
+            </optgroup>
+            <optgroup label="Needs review">
+              <option value="NEEDS_CONFIRMATION">Needs Confirmation</option>
+              <option value="PENDING_CONFIRMATION">Pending Confirmation</option>
+              <option value="UNMATCHED">Unmatched</option>
+              <option value="PENDING">Pending</option>
+            </optgroup>
+            <optgroup label="Finalized">
+              <option value="CONFIRMED">Confirmed</option>
+              <option value="REJECTED">Rejected</option>
+            </optgroup>
           </select>
         </div>
 
@@ -271,7 +277,7 @@ export const DetectionTransactionsView: React.FC<DetectionTransactionsViewProps>
               <option value="Uncategorized">Uncategorized</option>
             </select>
             <button
-              onClick={() => setShowCategoryPicker(true)}
+              onClick={() => handlePickCategory()}
               disabled={!selectedCategory}
               className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors disabled:opacity-50"
             >
@@ -297,6 +303,7 @@ export const DetectionTransactionsView: React.FC<DetectionTransactionsViewProps>
                   type="checkbox"
                   checked={selectedIds.length === paginatedTransactions.length && paginatedTransactions.length > 0}
                   onChange={(e) => handleSelectAll(e.target.checked)}
+                  aria-label="Select all transactions"
                   className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                 />
               </th>
@@ -332,7 +339,7 @@ export const DetectionTransactionsView: React.FC<DetectionTransactionsViewProps>
                 </td>
                 <td className="px-4 py-3 text-right font-bold tabular-nums">
                   <span className={txn.amount >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
-                    {formatCurrency(txn.amount)}
+                    {txn.amount >= 0 ? `+${formatCurrency(txn.amount)}` : `-${formatCurrency(Math.abs(txn.amount))}`}
                   </span>
                 </td>
                 <td className="px-4 py-3">
@@ -362,6 +369,7 @@ export const DetectionTransactionsView: React.FC<DetectionTransactionsViewProps>
                     value={txn.category || ''}
                     onChange={(e) => handleSingleRecategorize(txn.id, e.target.value)}
                     className="text-xs px-2 py-1 rounded border border-slate-200 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    aria-label="Set category"
                   >
                     <option value="">— Set Category —</option>
                     {categories.map(c => (
@@ -394,6 +402,7 @@ export const DetectionTransactionsView: React.FC<DetectionTransactionsViewProps>
               onClick={() => setPage(p => Math.max(0, p - 1))}
               disabled={page === 0}
               className="p-1.5 text-slate-500 hover:text-slate-700 hover:bg-slate-100 rounded-lg disabled:opacity-30"
+              aria-label="Previous page"
             >
               <ChevronDown className="w-4 h-4 rotate-180" />
             </button>
@@ -401,6 +410,7 @@ export const DetectionTransactionsView: React.FC<DetectionTransactionsViewProps>
               onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
               disabled={page >= totalPages - 1}
               className="p-1.5 text-slate-500 hover:text-slate-700 hover:bg-slate-100 rounded-lg disabled:opacity-30"
+              aria-label="Next page"
             >
               <ChevronDown className="w-4 h-4" />
             </button>
@@ -408,50 +418,6 @@ export const DetectionTransactionsView: React.FC<DetectionTransactionsViewProps>
         </div>
       )}
 
-      {/* Category Picker Modal */}
-      <Modal
-        isOpen={showCategoryPicker}
-        onClose={() => setShowCategoryPicker(false)}
-        title="Apply Category to Selected"
-        subtitle={`Update ${selectedIds.length} selected transactions`}
-        maxWidth="md"
-      >
-        <div className="space-y-4">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-              Select Category *
-            </label>
-            <select
-              value={selectedCategory}
-              onChange={(e) => setSelectedCategory(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 bg-white"
-            >
-              <option value="">Choose a category...</option>
-              {categories.map(c => (
-                <option key={c.id} value={c.name}>{c.name} ({c.type})</option>
-              ))}
-              <option value="Uncategorized">Uncategorized</option>
-            </select>
-          </div>
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={() => setShowCategoryPicker(false)}
-              className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 rounded-xl"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handlePickCategory}
-              disabled={!selectedCategory}
-              className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold text-xs hover:bg-emerald-700 shadow-sm disabled:opacity-50"
-            >
-              Apply to {selectedIds.length} Records
-            </button>
-          </div>
-        </div>
-      </Modal>
     </div>
   );
 };
