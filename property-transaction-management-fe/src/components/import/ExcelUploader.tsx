@@ -17,6 +17,16 @@ import {
 } from 'lucide-react';
 
 type ImportStep = 'upload' | 'detect' | 'review-batches' | 'review-records';
+type StatementCurrency = 'VND' | 'USD';
+
+// Statements are often VND, so default to VND when no currency marker is found.
+// The user can always correct the detected value in the upload form.
+const detectCurrency = (rows: unknown[][]): StatementCurrency => {
+  const text = rows.flat().map((cell) => String(cell ?? '')).join(' ');
+  if (text.includes('₫') || /VND/i.test(text)) return 'VND';
+  if (text.includes('$') || /USD/i.test(text)) return 'USD';
+  return 'VND';
+};
 
 interface ExcelUploaderProps {
   onImportComplete: (batch: ImportBatch) => void;
@@ -41,7 +51,9 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
   const [bankName, setBankName] = useState('');
   const [statementStartDate, setStatementStartDate] = useState('');
   const [statementEndDate, setStatementEndDate] = useState('');
+  const [currency, setCurrency] = useState<StatementCurrency>('VND');
   const [notes, setNotes] = useState('');
+  const [showNotes, setShowNotes] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [lastUploadedBatch, setLastUploadedBatch] = useState<ImportBatch | null>(null);
 
@@ -111,8 +123,13 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
       const dataRows = jsonData.slice(headerRowIndex + 1).filter(r => r.some(cell => cell !== ''));
       setTotalRowsDetected(dataRows.length);
 
+      // Detect currency from the file's text (₫ / "VND" -> VND; $ / "USD" -> USD; default VND).
+      const detectedCurrency = detectCurrency(jsonData);
+      setCurrency(detectedCurrency);
+
       const records: Partial<BankTransactionRecord>[] = [];
-      for (let r = 0; r < Math.min(dataRows.length, 10); r++) {
+      const allDates: string[] = [];
+      for (let r = 0; r < dataRows.length; r++) {
         const row = dataRows[r];
         const dateIdx = headers.findIndex(h => /date|ngày/i.test(h));
         const descIdx = headers.findIndex(h => /desc|detail|narrative|nội dung/i.test(h));
@@ -120,6 +137,12 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
         const balIdx = headers.findIndex(h => /bal|số dư/i.test(h));
 
         const rawDate = row[dateIdx >= 0 ? dateIdx : 0];
+        if (rawDate) {
+          const transactionDate = formatDateString(rawDate);
+          if (transactionDate) allDates.push(transactionDate);
+        }
+        if (r >= 10) continue; // preview shows only the first 10 rows
+
         const rawAmt = row[amtIdx >= 0 ? amtIdx : 4];
         const numAmt = typeof rawAmt === 'number' ? rawAmt : parseFloat(String(rawAmt).replace(/,/g, '')) || 0;
 
@@ -127,19 +150,17 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
           transactionDate: formatDateString(rawDate),
           description: String(row[descIdx >= 0 ? descIdx : 1] || 'Transaction'),
           amount: numAmt,
-          currency: 'USD',
+          currency: detectedCurrency,
           runningBalance: balIdx >= 0 ? parseFloat(String(row[balIdx]).replace(/,/g, '')) || 0 : 0,
         });
       }
 
       setParsedPreviewRows(records);
 
-      if (records.length > 0) {
-        const validDates = records.map(r => r.transactionDate).filter(Boolean).sort() as string[];
-        if (validDates.length > 0) {
-          setStatementStartDate(validDates[0]);
-          setStatementEndDate(validDates[validDates.length - 1]);
-        }
+      if (allDates.length > 0) {
+        const sortedDates = allDates.slice().sort();
+        setStatementStartDate(sortedDates[0]);
+        setStatementEndDate(sortedDates[sortedDates.length - 1]);
       }
     } catch (err: any) {
       error('File Error', err?.message || 'Unable to parse spreadsheet');
@@ -169,7 +190,9 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
       });
 
       if (parsedPreviewRows.length > 0) {
-        await api.imports.addParsedRecords(batch.id, parsedPreviewRows);
+        // Use the currency selected in the form for all records
+        const recordsWithCurrency = parsedPreviewRows.map(r => ({ ...r, currency }));
+        await api.imports.addParsedRecords(batch.id, recordsWithCurrency);
       }
 
       setLastUploadedBatch(batch);
@@ -185,18 +208,6 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
       setIsUploading(false);
     }
   };
-
-  const handleStartDetection = useCallback(async () => {
-    if (!lastUploadedBatch) return;
-    try {
-      const job = await api.imports.startDetection(lastUploadedBatch.id);
-      setDetectionJobId(job.id);
-      info('Detection Started', 'Processing your transactions...');
-    } catch (err: any) {
-      error('Failed to Start Detection', err?.message);
-      setCurrentStep('review-records');
-    }
-  }, [lastUploadedBatch]);
 
   const handleDetectionComplete = useCallback(async (job: DetectionJobStatus) => {
     if (job.phase === 'DONE' && job.status === 'COMPLETED') {
@@ -248,8 +259,8 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
     const steps: { key: ImportStep; label: string; icon: React.ReactNode }[] = [
       { key: 'upload', label: 'Upload', icon: <UploadCloud className="w-4 h-4" /> },
       { key: 'detect', label: 'Detect', icon: <Zap className="w-4 h-4" /> },
-      { key: 'review-batches', label: 'Review Batches', icon: <FileCheck className="w-4 h-4" /> },
-      { key: 'review-records', label: 'Review Records', icon: <Eye className="w-4 h-4" /> },
+      { key: 'review-batches', label: 'Batches', icon: <FileCheck className="w-4 h-4" /> },
+      { key: 'review-records', label: 'Review', icon: <Eye className="w-4 h-4" /> },
     ];
 
     return (
@@ -259,7 +270,7 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
           const isCompleted = steps.findIndex(s => s.key === currentStep) > idx;
           return (
             <React.Fragment key={step.key}>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-col sm:flex-row items-center gap-1 sm:gap-2">
                 <div
                   className={`flex items-center justify-center w-8 h-8 rounded-full text-xs font-bold transition-all ${
                     isActive
@@ -271,7 +282,7 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
                 >
                   {isCompleted ? <ChevronRight className="w-4 h-4" /> : step.icon}
                 </div>
-                <span className={`text-xs font-bold hidden sm:block ${
+                <span className={`text-[10px] sm:text-xs font-bold ${
                   isActive ? 'text-emerald-700' : isCompleted ? 'text-slate-600' : 'text-slate-400'
                 }`}>
                   {step.label}
@@ -279,7 +290,7 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
               </div>
               {idx < steps.length - 1 && (
                 <div
-                  className={`hidden sm:block flex-1 h-1 mx-2 rounded transition-colors ${
+                  className={`flex-1 h-0.5 mx-2 rounded transition-colors ${
                     isCompleted ? 'bg-emerald-500' : 'bg-slate-200'
                   }`}
                 />
@@ -301,6 +312,7 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
         {currentStep !== 'upload' && (
           <button
             onClick={handleStartOver}
+            aria-label="Start a new import"
             className="px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 rounded-xl transition-colors"
           >
             Start New Import
@@ -320,6 +332,10 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
             onDragOver={handleDrag}
             onDrop={handleDrop}
             onClick={() => fileInputRef.current?.click()}
+            role="button"
+            aria-label="Upload bank statement"
+            tabIndex={0}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click(); }}
             className={`border-2 border-dashed rounded-2xl p-8 sm:p-12 text-center transition-all cursor-pointer ${
               dragActive
                 ? 'border-emerald-500 bg-emerald-50/50'
@@ -359,16 +375,27 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
           {/* Parameters & Confirm */}
           {selectedFile && (
             <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-2xs space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Bank Name</label>
                   <input
                     type="text"
                     value={bankName}
                     onChange={(e) => setBankName(e.target.value)}
-                    placeholder="Bank Name"
+                    placeholder="Bank name (e.g. Vietcombank)"
                     className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                   />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Currency</label>
+                  <select
+                    value={currency}
+                    onChange={(e) => setCurrency(e.target.value as StatementCurrency)}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  >
+                    <option value="VND">VND (₫)</option>
+                    <option value="USD">USD ($)</option>
+                  </select>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Start Date</label>
@@ -388,22 +415,32 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
                     className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Notes</label>
+              </div>
+              <div className="pt-2 border-t border-slate-100">
+                <div className="flex justify-between items-center mb-1">
+                  <label className="text-xs font-semibold text-slate-700">Notes</label>
+                  <button
+                    type="button"
+                    onClick={() => setShowNotes(!showNotes)}
+                    className="text-emerald-600 text-xs font-bold hover:underline"
+                  >
+                    {showNotes ? 'Hide' : 'Add notes (optional)'}
+                  </button>
+                </div>
+                {showNotes && (
                   <input
                     type="text"
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Notes (optional)"
+                    placeholder="Enter notes..."
                     className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                   />
-                </div>
+                )}
               </div>
-
-              <div className="flex justify-end pt-2 border-t border-slate-100">
                 <button
                   onClick={handleUpload}
                   disabled={isUploading}
+                  aria-label="Upload statement"
                   className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm transition-all disabled:opacity-50"
                 >
                   {isUploading ? (
@@ -419,27 +456,8 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
                   )}
                 </button>
               </div>
-            </div>
           )}
 
-          {/* Batch Summary (upload complete, waiting for detection) */}
-          {lastUploadedBatch && currentStep === 'upload' && (
-            <div className="bg-white p-4 rounded-2xl border border-emerald-200 shadow-2xs flex items-center justify-between">
-              <div>
-                <h4 className="text-xs font-bold text-slate-900">Batch #{lastUploadedBatch.id} Uploaded</h4>
-                <p className="text-[11px] text-slate-500">
-                  {lastUploadedBatch.totalRecords} records • {lastUploadedBatch.bankName}
-                </p>
-              </div>
-              <button
-                onClick={handleStartDetection}
-                className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-bold hover:bg-emerald-100 transition-colors"
-              >
-                <Zap className="w-3.5 h-3.5" />
-                <span>Start Detection</span>
-              </button>
-            </div>
-          )}
         </div>
       )}
 

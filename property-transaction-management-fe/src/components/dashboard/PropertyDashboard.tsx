@@ -122,6 +122,29 @@ export const PropertyDashboard: React.FC<PropertyDashboardProps> = ({
     }
   };
 
+  // Deal stage pipeline breakdown from domain offers
+  const dealStages = [
+    { id: 'PENDING', label: 'Pending' },
+    { id: 'OFFER_ACCEPTED', label: 'Offer Accepted' },
+    { id: 'UNDER_INSPECTION', label: 'Under Inspection' },
+    { id: 'FINANCING', label: 'Financing' },
+    { id: 'CLOSING', label: 'Closing' },
+    { id: 'COMPLETED', label: 'Completed' },
+    { id: 'CANCELLED', label: 'Cancelled' },
+  ] as const;
+
+  const dealStageCounts: Record<string, number> = Object.fromEntries(
+    dealStages.map((s) => [s.id, offers.filter((o) => o.status === s.id).length])
+  );
+
+  const totalDeals = offers.length;
+  const activeDeals = offers.filter(
+    (o) => o.status !== 'COMPLETED' && o.status !== 'CANCELLED'
+  ).length;
+
+  // Local SVG placeholder (no external dependency)
+  const PLACEHOLDER_SVG = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'%3E%3Crect width='200' height='200' fill='%23f1f5f9'/%3E%3Cpath d='M80 80h40v40H80z' fill='%2394a3b8'/%3E%3Ccircle cx='100' cy='55' r='8' fill='%2394a3b8'/%3E%3C/svg%3E`;
+
   return (
     <div className="space-y-5">
       {/* Page Header */}
@@ -202,6 +225,45 @@ export const PropertyDashboard: React.FC<PropertyDashboardProps> = ({
           <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center flex-shrink-0">
             <Layers className="w-5 h-5" />
           </div>
+        </div>
+      </div>
+
+      {/* Deal Stage Breakdown */}
+      <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-2xs">
+        <div className="flex items-center justify-between mb-3">
+          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+            Deal Stages
+          </span>
+          <span className="text-[11px] text-slate-400">
+            {totalDeals} deals tracked • {activeDeals} active
+          </span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+          {dealStages.map((stage) => {
+            const count = dealStageCounts[stage.id] || 0;
+            const isActive =
+              stage.id !== 'COMPLETED' && stage.id !== 'CANCELLED';
+            return (
+              <button
+                key={stage.id}
+                title={`${stage.label}: ${count}`}
+                className={`flex flex-col items-center gap-1 px-2 py-2 rounded-xl border transition-all ${
+                  count > 0
+                    ? isActive
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700 shadow-sm shadow-emerald-600/20'
+                      : 'border-slate-200 bg-slate-50 text-slate-500'
+                    : 'border-slate-100 bg-white text-slate-300'
+                }`}
+              >
+                <span className="text-[10px] font-bold uppercase tracking-wider whitespace-nowrap">
+                  {stage.label}
+                </span>
+                <span className="text-xs font-bold">
+                  {count}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -391,8 +453,7 @@ export const PropertyDashboard: React.FC<PropertyDashboardProps> = ({
                       <div className="flex items-center gap-3">
                         <img
                           src={
-                            property.imageUrl ||
-                            'https://images.unsplash.com/photo-1560518883-ce09059eeffa?auto=format&fit=crop&w=200&q=80'
+                            property.imageUrl || PLACEHOLDER_SVG
                           }
                           alt={property.title}
                           className="w-12 h-10 rounded-lg object-cover flex-shrink-0 bg-slate-100"
