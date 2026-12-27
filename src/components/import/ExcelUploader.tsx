@@ -1,0 +1,488 @@
+import React, { useState, useRef, useCallback } from 'react';
+import * as XLSX from 'xlsx';
+import { api } from '../../services/api';
+import { ImportBatch, BankTransactionRecord, Category, DetectionJobStatus } from '../../types';
+import { useToast } from '../../context/ToastContext';
+import { DetectionJobPoller } from './DetectionJobPoller';
+import { ConfirmationBatchesReview } from './ConfirmationBatchesReview';
+import {
+  UploadCloud,
+  FileCheck,
+  ArrowRight,
+  Eye,
+  RefreshCw,
+  Zap,
+  X,
+  ChevronRight,
+} from 'lucide-react';
+
+type ImportStep = 'upload' | 'detect' | 'review-batches' | 'review-records';
+
+interface ExcelUploaderProps {
+  onImportComplete: (batch: ImportBatch) => void;
+  onViewBatchRecords: (batchId: number) => void;
+  availableCategories?: Category[];
+}
+
+export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
+  onImportComplete,
+  onViewBatchRecords,
+  availableCategories = [],
+}) => {
+  const { success, error, warning, info } = useToast();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [dragActive, setDragActive] = useState(false);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [parsedPreviewRows, setParsedPreviewRows] = useState<Partial<BankTransactionRecord>[]>([]);
+  const [totalRowsDetected, setTotalRowsDetected] = useState(0);
+
+  // Form metadata
+  const [bankName, setBankName] = useState('');
+  const [statementStartDate, setStatementStartDate] = useState('');
+  const [statementEndDate, setStatementEndDate] = useState('');
+  const [notes, setNotes] = useState('');
+  const [isUploading, setIsUploading] = useState(false);
+  const [lastUploadedBatch, setLastUploadedBatch] = useState<ImportBatch | null>(null);
+
+  // Detection flow state
+  const [currentStep, setCurrentStep] = useState<ImportStep>('upload');
+  const [detectionJobId, setDetectionJobId] = useState<number | null>(null);
+  const [confirmationBatchId, setConfirmationBatchId] = useState<number | null>(null);
+  const [recordsReviewed, setRecordsReviewed] = useState(false);
+
+  // Drag and drop handlers
+  const handleDrag = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.type === 'dragenter' || e.type === 'dragover') {
+      setDragActive(true);
+    } else if (e.type === 'dragleave') {
+      setDragActive(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+      processSelectedFile(e.dataTransfer.files[0]);
+    }
+  };
+
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files[0]) {
+      processSelectedFile(e.target.files[0]);
+    }
+  };
+
+  const processSelectedFile = async (file: File) => {
+    const isSpreadsheet = file.name.endsWith('.xlsx') || file.name.endsWith('.xls') || file.name.endsWith('.csv');
+    if (!isSpreadsheet) {
+      warning('Invalid File', 'Please select a .xlsx, .xls, or .csv bank statement.');
+      return;
+    }
+
+    setSelectedFile(file);
+
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      const workbook = XLSX.read(arrayBuffer, { type: 'array', cellDates: true });
+      const firstSheetName = workbook.SheetNames[0];
+      const worksheet = workbook.Sheets[firstSheetName];
+      const jsonData: any[][] = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
+
+      if (!jsonData || jsonData.length === 0) {
+        warning('Empty File', 'The selected spreadsheet contains no data.');
+        return;
+      }
+
+      let headerRowIndex = 0;
+      for (let i = 0; i < Math.min(jsonData.length, 15); i++) {
+        const rowStr = jsonData[i].join(' ').toLowerCase();
+        if (rowStr.includes('date') || rowStr.includes('amount') || rowStr.includes('ngày') || rowStr.includes('debit')) {
+          headerRowIndex = i;
+          break;
+        }
+      }
+
+      const headers = jsonData[headerRowIndex]?.map(String) || [];
+      const dataRows = jsonData.slice(headerRowIndex + 1).filter(r => r.some(cell => cell !== ''));
+      setTotalRowsDetected(dataRows.length);
+
+      const records: Partial<BankTransactionRecord>[] = [];
+      for (let r = 0; r < Math.min(dataRows.length, 10); r++) {
+        const row = dataRows[r];
+        const dateIdx = headers.findIndex(h => /date|ngày/i.test(h));
+        const descIdx = headers.findIndex(h => /desc|detail|narrative|nội dung/i.test(h));
+        const amtIdx = headers.findIndex(h => /amount|số tiền/i.test(h));
+        const balIdx = headers.findIndex(h => /bal|số dư/i.test(h));
+
+        const rawDate = row[dateIdx >= 0 ? dateIdx : 0];
+        const rawAmt = row[amtIdx >= 0 ? amtIdx : 4];
+        const numAmt = typeof rawAmt === 'number' ? rawAmt : parseFloat(String(rawAmt).replace(/,/g, '')) || 0;
+
+        records.push({
+          transactionDate: formatDateString(rawDate),
+          description: String(row[descIdx >= 0 ? descIdx : 1] || 'Transaction'),
+          amount: numAmt,
+          currency: 'USD',
+          runningBalance: balIdx >= 0 ? parseFloat(String(row[balIdx]).replace(/,/g, '')) || 0 : 0,
+        });
+      }
+
+      setParsedPreviewRows(records);
+
+      if (records.length > 0) {
+        const validDates = records.map(r => r.transactionDate).filter(Boolean).sort() as string[];
+        if (validDates.length > 0) {
+          setStatementStartDate(validDates[0]);
+          setStatementEndDate(validDates[validDates.length - 1]);
+        }
+      }
+    } catch (err: any) {
+      error('File Error', err?.message || 'Unable to parse spreadsheet');
+    }
+  };
+
+  const formatDateString = (raw: any): string => {
+    if (!raw) return new Date().toISOString().split('T')[0];
+    if (raw instanceof Date) return raw.toISOString().split('T')[0];
+    const str = String(raw).trim();
+    const ddmmyyyy = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (ddmmyyyy) return `${ddmmyyyy[3]}-${ddmmyyyy[2].padStart(2, '0')}-${ddmmyyyy[1].padStart(2, '0')}`;
+    if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.substring(0, 10);
+    return str;
+  };
+
+  const handleUpload = async () => {
+    if (!selectedFile) return;
+
+    setIsUploading(true);
+    try {
+      const batch = await api.imports.importBankFile(selectedFile, {
+        bankName: bankName || 'Bank',
+        statementStartDate: statementStartDate || new Date().toISOString().split('T')[0],
+        statementEndDate: statementEndDate || new Date().toISOString().split('T')[0],
+        notes,
+      });
+
+      if (parsedPreviewRows.length > 0) {
+        await api.imports.addParsedRecords(batch.id, parsedPreviewRows);
+      }
+
+      setLastUploadedBatch(batch);
+      onImportComplete(batch);
+      success('Upload Successful', `Imported ${batch.totalRecords || parsedPreviewRows.length} transactions`);
+
+      // Always start detection after upload completes
+      setCurrentStep('detect');
+      info('Starting Detection', 'Analyzing transactions and assigning categories...');
+    } catch (err: any) {
+      error('Upload Failed', err?.message);
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleStartDetection = useCallback(async () => {
+    if (!lastUploadedBatch) return;
+    try {
+      const job = await api.imports.startDetection(lastUploadedBatch.id);
+      setDetectionJobId(job.id);
+      info('Detection Started', 'Processing your transactions...');
+    } catch (err: any) {
+      error('Failed to Start Detection', err?.message);
+      setCurrentStep('review-records');
+    }
+  }, [lastUploadedBatch]);
+
+  const handleDetectionComplete = useCallback(async (job: DetectionJobStatus) => {
+    if (job.phase === 'DONE' && job.status === 'COMPLETED') {
+      // Fetch pending confirmation batches
+      try {
+        const batches = await api.imports.getConfirmationBatches(lastUploadedBatch!.id);
+        if (batches.length > 0) {
+          setCurrentStep('review-batches');
+          setConfirmationBatchId(batches[0].id);
+          success('Detection Complete', `${batches.length} confirmation batches ready for review`);
+        } else {
+          // No confirmation batches, go straight to records review
+          setCurrentStep('review-records');
+          recordsReviewed && onViewBatchRecords(lastUploadedBatch!.id);
+        }
+      } catch (err: any) {
+        error('Failed to fetch confirmation batches', err?.message);
+        setCurrentStep('review-records');
+        recordsReviewed && onViewBatchRecords(lastUploadedBatch!.id);
+      }
+    } else if (job.phase === 'DONE') {
+      // Detection completed, go to records review
+      setCurrentStep('review-records');
+      recordsReviewed && onViewBatchRecords(lastUploadedBatch!.id);
+    }
+  }, [lastUploadedBatch]);
+
+  const handleBatchReviewComplete = useCallback(() => {
+    setCurrentStep('review-records');
+    recordsReviewed && onViewBatchRecords(lastUploadedBatch!.id);
+  }, [lastUploadedBatch, onViewBatchRecords]);
+
+  const handleStartOver = useCallback(() => {
+    setCurrentStep('upload');
+    setSelectedFile(null);
+    setParsedPreviewRows([]);
+    setTotalRowsDetected(0);
+    setBankName('');
+    setStatementStartDate('');
+    setStatementEndDate('');
+    setNotes('');
+    setLastUploadedBatch(null);
+    setDetectionJobId(null);
+    setConfirmationBatchId(null);
+    setRecordsReviewed(false);
+  }, []);
+
+  const renderStepIndicator = () => {
+    const steps: { key: ImportStep; label: string; icon: React.ReactNode }[] = [
+      { key: 'upload', label: 'Upload', icon: <UploadCloud className="w-4 h-4" /> },
+      { key: 'detect', label: 'Detect', icon: <Zap className="w-4 h-4" /> },
+      { key: 'review-batches', label: 'Review Batches', icon: <FileCheck className="w-4 h-4" /> },
+      { key: 'review-records', label: 'Review Records', icon: <Eye className="w-4 h-4" /> },
+    ];
+
+    return (
+      <div className="flex items-center justify-between mb-6">
+        {steps.map((step, idx) => {
+          const isActive = step.key === currentStep;
+          const isCompleted = steps.findIndex(s => s.key === currentStep) > idx;
+          return (
+            <React.Fragment key={step.key}>
+              <div className="flex items-center gap-2">
+                <div
+                  className={`flex items-center justify-center w-8 h-8 rounded-full text-xs font-bold transition-all ${
+                    isActive
+                      ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-500/25'
+                      : isCompleted
+                      ? 'bg-emerald-500 text-white'
+                      : 'bg-slate-100 text-slate-400'
+                  }`}
+                >
+                  {isCompleted ? <ChevronRight className="w-4 h-4" /> : step.icon}
+                </div>
+                <span className={`text-xs font-bold hidden sm:block ${
+                  isActive ? 'text-emerald-700' : isCompleted ? 'text-slate-600' : 'text-slate-400'
+                }`}>
+                  {step.label}
+                </span>
+              </div>
+              {idx < steps.length - 1 && (
+                <div
+                  className={`hidden sm:block flex-1 h-1 mx-2 rounded transition-colors ${
+                    isCompleted ? 'bg-emerald-500' : 'bg-slate-200'
+                  }`}
+                />
+              )}
+            </React.Fragment>
+          );
+        })}
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center justify-between pb-1">
+        <div>
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Upload Statement</h1>
+          <p className="text-xs text-slate-500 mt-0.5">Import bank transactions from Excel or CSV</p>
+        </div>
+        {currentStep !== 'upload' && (
+          <button
+            onClick={handleStartOver}
+            className="px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 rounded-xl transition-colors"
+          >
+            Start New Import
+          </button>
+        )}
+      </div>
+
+      {renderStepIndicator()}
+
+      {/* Step 1: Upload */}
+      {currentStep === 'upload' && (
+        <div className="space-y-5">
+          {/* Drag & Drop Zone */}
+          <div
+            onDragEnter={handleDrag}
+            onDragLeave={handleDrag}
+            onDragOver={handleDrag}
+            onDrop={handleDrop}
+            onClick={() => fileInputRef.current?.click()}
+            className={`border-2 border-dashed rounded-2xl p-8 sm:p-12 text-center transition-all cursor-pointer ${
+              dragActive
+                ? 'border-emerald-500 bg-emerald-50/50'
+                : selectedFile
+                ? 'border-emerald-400 bg-emerald-50/20'
+                : 'border-slate-300 bg-white hover:border-slate-400'
+            }`}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={handleFileInputChange}
+              className="hidden"
+            />
+
+            <div className="flex flex-col items-center justify-center space-y-2">
+              <div
+                className={`w-12 h-12 rounded-xl flex items-center justify-center ${
+                  selectedFile ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-600'
+                }`}
+              >
+                {selectedFile ? <FileCheck className="w-6 h-6" /> : <UploadCloud className="w-6 h-6" />}
+              </div>
+
+              <p className="text-sm font-bold text-slate-800">
+                {selectedFile ? selectedFile.name : 'Choose Excel statement or drag & drop here'}
+              </p>
+              <p className="text-xs text-slate-400">
+                {selectedFile
+                  ? `${(selectedFile.size / 1024).toFixed(1)} KB • ${totalRowsDetected} rows detected`
+                  : 'Supports .xlsx, .xls, and .csv files'}
+              </p>
+            </div>
+          </div>
+
+          {/* Parameters & Confirm */}
+          {selectedFile && (
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-2xs space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Bank Name</label>
+                  <input
+                    type="text"
+                    value={bankName}
+                    onChange={(e) => setBankName(e.target.value)}
+                    placeholder="Bank Name"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Start Date</label>
+                  <input
+                    type="date"
+                    value={statementStartDate}
+                    onChange={(e) => setStatementStartDate(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">End Date</label>
+                  <input
+                    type="date"
+                    value={statementEndDate}
+                    onChange={(e) => setStatementEndDate(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Notes</label>
+                  <input
+                    type="text"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Notes (optional)"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-2 border-t border-slate-100">
+                <button
+                  onClick={handleUpload}
+                  disabled={isUploading}
+                  className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm transition-all disabled:opacity-50"
+                >
+                  {isUploading ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>Uploading...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Upload Statement</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Batch Summary (upload complete, waiting for detection) */}
+          {lastUploadedBatch && currentStep === 'upload' && (
+            <div className="bg-white p-4 rounded-2xl border border-emerald-200 shadow-2xs flex items-center justify-between">
+              <div>
+                <h4 className="text-xs font-bold text-slate-900">Batch #{lastUploadedBatch.id} Uploaded</h4>
+                <p className="text-[11px] text-slate-500">
+                  {lastUploadedBatch.totalRecords} records • {lastUploadedBatch.bankName}
+                </p>
+              </div>
+              <button
+                onClick={handleStartDetection}
+                className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-bold hover:bg-emerald-100 transition-colors"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>Start Detection</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Step 2: Detection */}
+      {currentStep === 'detect' && lastUploadedBatch && (
+        <DetectionJobPoller
+          batch={lastUploadedBatch}
+          onComplete={handleDetectionComplete}
+          onClose={() => setCurrentStep('review-records')}
+        />
+      )}
+
+      {/* Step 3: Review Batches */}
+      {currentStep === 'review-batches' && confirmationBatchId && (
+        <ConfirmationBatchesReview
+          batchId={confirmationBatchId}
+          categories={availableCategories}
+          onClose={handleBatchReviewComplete}
+          onBatchConfirmed={handleBatchReviewComplete}
+        />
+      )}
+
+      {/* Step 4: Review Records */}
+      {currentStep === 'review-records' && lastUploadedBatch && (
+        <div className="bg-white p-4 rounded-2xl border border-emerald-200 shadow-2xs flex items-center justify-between">
+          <div>
+            <h4 className="text-xs font-bold text-slate-900">Detection Complete</h4>
+            <p className="text-[11px] text-slate-500">
+              Ready for manual review of all transactions
+            </p>
+          </div>
+          <button
+            onClick={() => {
+              setRecordsReviewed(true);
+              onViewBatchRecords(lastUploadedBatch.id);
+            }}
+            className="flex items-center gap-1 px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition-colors"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span>Review Records</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
