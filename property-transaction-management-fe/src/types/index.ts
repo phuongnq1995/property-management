@@ -80,6 +80,17 @@ export interface PropertyRequest {
   notes?: string;
 }
 
+export interface JobRunStatusResponse {
+  jobId: string;
+  importBatchId?: number;
+  fileName: string;
+  status: string;
+  processedRows: number;
+  startedAt?: string;
+  completedAt?: string;
+  errorMessage?: string;
+}
+
 export interface ImportBatch {
   id: number;
   fileName: string;
