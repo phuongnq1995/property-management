@@ -10,6 +10,8 @@ public class JobRunStatusResponse {
 
     private UUID jobId;
 
+    private Long importBatchId;
+
     private String fileName;
 
     private String status;

@@ -6,6 +6,7 @@ import {
   Property,
   PropertyRequest,
   ImportBatch,
+  JobRunStatusResponse,
   BankTransactionRecord,
   Category,
   CategoryRule,
@@ -362,14 +363,37 @@ export const api = {
       formData.append('notes', requestMeta.notes || '');
 
       try {
-        const res = await apiClient.post<ImportBatch>('/imports', formData, {
+        const res = await apiClient.post<JobRunStatusResponse>('/imports', formData, {
           headers: {
             'Content-Type': 'multipart/form-data',
           },
         });
-        mockBatches.unshift(res.data);
+        const job = res.data;
+        const batchId = job.importBatchId;
+        if (batchId == null) {
+          throw new Error('Import response did not include importBatchId');
+        }
+        // Fetch the created batch summary (job-based flow returns 202 + job status).
+        let batch: ImportBatch;
+        try {
+          batch = await api.imports.getBatch(batchId);
+        } catch {
+          batch = {
+            id: batchId,
+            fileName: file.name,
+            bankName: requestMeta.bankName,
+            importedAt: new Date().toISOString(),
+            totalRecords: 0,
+            autoTaggedRecords: 0,
+            manualTaggedRecords: 0,
+            uncategorizedRecords: 0,
+            status: 'PROCESSING',
+            notes: requestMeta.notes,
+          };
+        }
+        mockBatches.unshift(batch);
         saveToStorage(STORAGE_KEYS.BATCHES, mockBatches);
-        return res.data;
+        return batch;
       } catch (err) {
         console.warn('Backend /imports failed, using mock processing:', err);
         const newBatchId = Date.now();

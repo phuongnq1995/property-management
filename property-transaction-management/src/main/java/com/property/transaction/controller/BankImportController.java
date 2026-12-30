@@ -123,6 +123,7 @@ public class BankImportController {
         // Return 202 Accepted with job status and Location header
         JobRunStatusResponse response = new JobRunStatusResponse();
         response.setJobId(jobRun.getId());
+        response.setImportBatchId(importBatch.getId());
         response.setFileName(jobRun.getFileName());
         response.setStatus(jobRun.getStatus().name());
         response.setProcessedRows(0L);
