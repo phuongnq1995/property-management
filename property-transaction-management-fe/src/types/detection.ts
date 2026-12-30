@@ -2,7 +2,7 @@ export interface DetectionJobStatus {
   id: number;
   importBatchId: number;
   status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED';
-  phase: 'PRIOR_LEARNING' | 'RULE_MATCH' | 'CLUSTERING' | 'AUTO_CREATE' | 'DONE' | 'ERROR';
+  phase: 'QUEUED' | 'PRIOR_LEARNING' | 'RULE_MATCH' | 'CLUSTERING' | 'AUTO_CREATE' | 'DONE' | 'ERROR';
   progress: number;
   totalRecords: number;
   processedRecords: number;
@@ -16,7 +16,7 @@ export interface DetectionJobStatus {
 export interface DetectionJobResponse {
   id: number;
   importBatchId: number;
-  phase: 'PRIOR_LEARNING' | 'RULE_MATCH' | 'CLUSTERING' | 'AUTO_CREATE' | 'DONE' | 'ERROR';
+  phase: 'QUEUED' | 'PRIOR_LEARNING' | 'RULE_MATCH' | 'CLUSTERING' | 'AUTO_CREATE' | 'DONE' | 'ERROR';
   progress: number;
   totalRecords: number;
   processedRecords: number;
