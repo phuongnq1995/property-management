@@ -23,6 +23,7 @@ interface DetectionJobPollerProps {
 type DetectionPhase = DetectionJobStatus['phase'];
 
 const PHASE_ORDER: DetectionPhase[] = [
+  'QUEUED',
   'PRIOR_LEARNING',
   'RULE_MATCH',
   'CLUSTERING',
@@ -46,6 +47,12 @@ const PHASE_STYLES: Record<DetectionPhase, {
     icon: <Database className="w-4 h-4" />,
     bg: 'bg-blue-50', border: 'border-blue-200', solid: 'bg-blue-500',
     currentBg: 'bg-blue-100', currentText: 'text-blue-700', iconText: 'text-blue-600',
+  },
+  QUEUED: {
+    label: 'Queued',
+    icon: <Loader2 className="w-4 h-4" />,
+    bg: 'bg-slate-50', border: 'border-slate-200', solid: 'bg-slate-500',
+    currentBg: 'bg-slate-100', currentText: 'text-slate-700', iconText: 'text-slate-600',
   },
   RULE_MATCH: {
     label: 'Rule Matching',
