@@ -98,6 +98,26 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
 
     setSelectedFile(file);
 
+    // Auto-fill statement dates from the file name when it follows the
+    // "Name_DDMMYYYY_DDMMYYYY.ext" convention (e.g. SaoKeTK_28082026_26102026.xlsx).
+    const dateMatches = file.name.match(/\d{8}/g);
+    const parseDdMmYyyy = (token: string): string | null => {
+      const m = token.match(/^(\d{2})(\d{2})(\d{4})$/);
+      if (!m) return null;
+      const [, dd, mm, yyyy] = m;
+      const day = Number(dd);
+      const month = Number(mm);
+      const year = Number(yyyy);
+      if (day < 1 || day > 31 || month < 1 || month > 12) return null;
+      return `${yyyy}-${mm}-${dd}`;
+    };
+    if (dateMatches && dateMatches.length >= 2) {
+      const start = parseDdMmYyyy(dateMatches[0]);
+      const end = parseDdMmYyyy(dateMatches[1]);
+      if (start) setStatementStartDate(start);
+      if (end) setStatementEndDate(end);
+    }
+
     try {
       const arrayBuffer = await file.arrayBuffer();
       const workbook = XLSX.read(arrayBuffer, { type: 'array', cellDates: true });
