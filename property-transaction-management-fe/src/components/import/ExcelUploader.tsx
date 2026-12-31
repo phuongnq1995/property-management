@@ -151,31 +151,29 @@ export const ExcelUploader: React.FC<ExcelUploaderProps> = ({
       const allDates: string[] = [];
       for (let r = 0; r < dataRows.length; r++) {
         const row = dataRows[r];
-        const dateIdx = headers.findIndex(h => /date|ngày/i.test(h));
-        const descIdx = headers.findIndex(h => /desc|detail|narrative|nội dung/i.test(h));
-        const debitIdx = headers.findIndex(h => /debit/i.test(h));
-        const creditIdx = headers.findIndex(h => /credit/i.test(h));
-        const balIdx = headers.findIndex(h => /bal|số dư/i.test(h));
-
-        const rawDate = row[dateIdx >= 0 ? dateIdx : 4];
+        // Statement columns are merged in the source Excel (E, G-K, L-Q, R-U, V-AE,
+        // AF-AK, AL-AP, AQ-AX), so header names only live in the first cell of each
+        // merged range. Use fixed 0-based indices matching the backend parser
+        // (BankImportService): date=4, details=17, debit=31, credit=37, balance=42.
+        const rawDate = row[4];
         if (rawDate) {
           const transactionDate = formatDateString(rawDate);
           if (transactionDate) allDates.push(transactionDate);
         }
         if (r >= 10) continue; // preview shows only the first 10 rows
 
-        const rawDebit = debitIdx >= 0 ? row[debitIdx] : undefined;
-        const rawCredit = creditIdx >= 0 ? row[creditIdx] : undefined;
+        const rawDebit = row[31];
+        const rawCredit = row[37];
         const numDebit = rawDebit == null || rawDebit === '' ? 0 : (typeof rawDebit === 'number' ? rawDebit : parseFloat(String(rawDebit).replace(/,/g, '')) || 0);
         const numCredit = rawCredit == null || rawCredit === '' ? 0 : (typeof rawCredit === 'number' ? rawCredit : parseFloat(String(rawCredit).replace(/,/g, '')) || 0);
         const numAmt = numCredit > 0 ? numCredit : (numDebit > 0 ? -numDebit : 0);
 
         records.push({
           transactionDate: formatDateString(rawDate),
-          description: String((descIdx >= 0 ? row[descIdx] : row[17]) || 'Transaction'),
+          description: String(row[17] || 'Transaction'),
           amount: numAmt,
           currency: detectedCurrency,
-          runningBalance: balIdx >= 0 ? parseFloat(String(row[balIdx]).replace(/,/g, '')) || 0 : 0,
+          runningBalance: row[42] == null || row[42] === '' ? 0 : (typeof row[42] === 'number' ? row[42] : parseFloat(String(row[42]).replace(/,/g, '')) || 0),
         });
       }
 
